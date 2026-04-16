@@ -68,9 +68,11 @@ function ControlButton({
     <button
       onTouchStart={(e) => {
         e.preventDefault();
+        e.stopPropagation();
         onPress();
       }}
-      onMouseDown={(e) => {
+      onClick={(e) => {
+        // Only fires on desktop (touchStart preventDefault suppresses click on mobile)
         e.preventDefault();
         onPress();
       }}
