@@ -5,7 +5,7 @@ import { Suspense, useEffect } from "react";
 import { useGameState } from "@/hooks/use-game-state";
 import { usePlayerInput } from "@/hooks/use-player-input";
 import { useSwipe } from "@/hooks/use-swipe";
-import { useIsMobile } from "@/hooks/use-is-mobile";
+import { useScreenInfo } from "@/hooks/use-is-mobile";
 import { createAndStartGame } from "@/hooks/use-game-actions";
 import { TetrisBoard } from "@/components/tetris-board";
 import { ScorePanel } from "@/components/score-panel";
@@ -21,7 +21,7 @@ function GameContent() {
   const router = useRouter();
   const gameId = searchParams.get("id");
   const state = useGameState(gameId);
-  const isMobile = useIsMobile();
+  const { isMobile, isLandscape, isTouchDevice } = useScreenInfo();
 
   usePlayerInput(gameId);
   useSwipe(gameId);
@@ -67,9 +67,48 @@ function GameContent() {
     router.push(`/game?id=${newGameId}`);
   };
 
-  const cellSize = isMobile ? 16 : 28;
+  const cellSize = isMobile ? (isLandscape ? 12 : 16) : 28;
+  const aiCellSize = isMobile ? (isLandscape ? 10 : 12) : 28;
+
+  if (isMobile && isLandscape) {
+    // Landscape mobile: side by side, compact, with touch controls on the right
+    return (
+      <>
+        {state.state === "over" && (
+          <GameOverModal state={state} onPlayAgain={handlePlayAgain} />
+        )}
+        <div className="flex flex-1 items-center justify-center gap-3 px-2 py-1 overflow-hidden">
+          {/* Human board */}
+          <div className="flex items-start gap-1">
+            <div className="flex flex-col gap-1 mt-3">
+              <HoldPiece pieceType={state.human.hold} />
+              <ScorePanel player={state.human} />
+            </div>
+            <TetrisBoard player={state.human} label="You" cellSize={cellSize} />
+            <div className="mt-3">
+              <NextQueue queue={state.human.nextQueue.slice(0, 3)} />
+            </div>
+          </div>
+
+          {/* Touch controls (vertical layout for landscape) */}
+          <div className="flex flex-col gap-1 select-none">
+            <TouchControls gameId={gameId} />
+          </div>
+
+          {/* AI board (compact) */}
+          <div className="flex items-start gap-1">
+            <TetrisBoard player={state.ai} label="AI" cellSize={aiCellSize} />
+            <div className="flex flex-col gap-1 mt-3 text-xs">
+              <ScorePanel player={state.ai} />
+            </div>
+          </div>
+        </div>
+      </>
+    );
+  }
 
   if (isMobile) {
+    // Portrait mobile: AI on top, human below, controls at bottom
     return (
       <>
         {state.state === "over" && (
@@ -82,7 +121,7 @@ function GameContent() {
         <div className="flex flex-1 flex-col items-center gap-2 py-1 px-2 overflow-auto">
           {/* AI board on top (compact) */}
           <div className="flex items-start gap-2">
-            <TetrisBoard player={state.ai} label="AI" cellSize={12} />
+            <TetrisBoard player={state.ai} label="AI" cellSize={aiCellSize} />
             <div className="flex flex-col gap-1 mt-4 text-xs">
               <ScorePanel player={state.ai} />
               {state.aiMode === "haiku" ? (
