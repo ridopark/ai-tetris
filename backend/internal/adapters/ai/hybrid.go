@@ -6,7 +6,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ridopark/ai-tetris/backend/internal/adapters/discord"
 	"github.com/ridopark/ai-tetris/backend/internal/domain"
 	"github.com/ridopark/ai-tetris/backend/internal/ports"
 	"github.com/rs/zerolog"
@@ -18,29 +17,29 @@ type HybridAI struct {
 	log            zerolog.Logger
 	speedThreshold time.Duration
 	apiKey         string
-	discord        *discord.Notifier
+	notifier       ports.Notifier
 	llmHealthy     atomic.Bool // tracks LLM state for transition notifications
 }
 
-func NewHybridAI(apiKey string, discordNotifier *discord.Notifier, log zerolog.Logger) *HybridAI {
+func NewHybridAI(apiKey string, discordNotifier ports.Notifier, log zerolog.Logger) *HybridAI {
 	h := &HybridAI{
 		llm:            NewLLMAI(apiKey, log),
 		apiKey:         apiKey,
 		log:            log.With().Str("component", "hybrid-ai").Logger(),
 		speedThreshold: 300 * time.Millisecond,
-		discord:        discordNotifier,
+		notifier:       discordNotifier,
 	}
 	h.llmHealthy.Store(true)
 	return h
 }
 
 // NewHeuristicOnly creates a HybridAI that only uses heuristics (no API key needed).
-func NewHeuristicOnly(discordNotifier *discord.Notifier, log zerolog.Logger) *HybridAI {
+func NewHeuristicOnly(discordNotifier ports.Notifier, log zerolog.Logger) *HybridAI {
 	return &HybridAI{
 		llm:            nil,
 		log:            log.With().Str("component", "heuristic-ai").Logger(),
 		speedThreshold: 0,
-		discord:        discordNotifier,
+		notifier:       discordNotifier,
 	}
 }
 
@@ -93,10 +92,10 @@ func (d *difficultyAI) ChooseMove(ctx context.Context, board domain.Board, piece
 			// LLM recovered -- notify if it was previously failing
 			if !d.hybrid.llmHealthy.Load() {
 				d.hybrid.llmHealthy.Store(true)
-				if d.hybrid.discord != nil {
-					d.hybrid.discord.Send(ctx, "llm-recovery",
+				if d.hybrid.notifier != nil {
+					d.hybrid.notifier.Send(ctx, "llm-recovery",
 						"✅ **Claude Haiku is back online**\nAI brain switched from heuristic to LLM mode.",
-						discord.ColorGreen)
+						0x2ecc71)
 				}
 			}
 			return placement, nil
@@ -105,10 +104,10 @@ func (d *difficultyAI) ChooseMove(ctx context.Context, board domain.Board, piece
 		if d.hybrid.llmHealthy.Load() {
 			d.hybrid.llmHealthy.Store(false)
 			d.hybrid.log.Warn().Err(err).Msg("LLM failed, switching to heuristic fallback")
-			if d.hybrid.discord != nil {
-				d.hybrid.discord.Send(ctx, "llm-failure",
+			if d.hybrid.notifier != nil {
+				d.hybrid.notifier.Send(ctx, "llm-failure",
 					fmt.Sprintf("🤖 **Claude Haiku AI is down**\nFalling back to heuristic mode.\nError: `%s`", err.Error()),
-					discord.ColorRed)
+					0xe74c3c)
 			}
 		}
 	}

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/ridopark/ai-tetris/backend/internal/adapters/discord"
 	"github.com/ridopark/ai-tetris/backend/internal/domain"
 	"github.com/ridopark/ai-tetris/backend/internal/ports"
 	"github.com/rs/zerolog"
@@ -23,21 +22,41 @@ type GameSession struct {
 }
 
 type GameService struct {
-	games     map[string]*GameSession
-	eventBus  ports.EventBus
+	games    map[string]*GameSession
+	eventBus ports.EventBus
 	aiFactory ports.AIFactory
-	discord   *discord.Notifier
-	mu        sync.RWMutex
-	log       zerolog.Logger
+	notifier ports.Notifier
+	mu       sync.RWMutex
+	log      zerolog.Logger
 }
 
-func NewGameService(eventBus ports.EventBus, aiFactory ports.AIFactory, discordNotifier *discord.Notifier, log zerolog.Logger) *GameService {
-	return &GameService{
+func NewGameService(eventBus ports.EventBus, aiFactory ports.AIFactory, notifier ports.Notifier, log zerolog.Logger) *GameService {
+	svc := &GameService{
 		games:     make(map[string]*GameSession),
 		eventBus:  eventBus,
 		aiFactory: aiFactory,
-		discord:   discordNotifier,
+		notifier:  notifier,
 		log:       log.With().Str("component", "game-service").Logger(),
+	}
+	go svc.reapSessions()
+	return svc
+}
+
+// reapSessions removes finished games after 5 minutes.
+func (s *GameService) reapSessions() {
+	ticker := time.NewTicker(1 * time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		s.mu.Lock()
+		for id, session := range s.games {
+			session.mu.RLock()
+			state := session.game.State
+			session.mu.RUnlock()
+			if state == domain.GameOver {
+				delete(s.games, id)
+			}
+		}
+		s.mu.Unlock()
 	}
 }
 
@@ -87,10 +106,10 @@ func (s *GameService) StartGame(gameID string) error {
 	s.publishSnapshot(session)
 	s.log.Info().Str("gameId", gameID).Msg("game started")
 
-	if s.discord != nil {
-		s.discord.Send(ctx, "game-start-"+gameID,
+	if s.notifier != nil {
+		s.notifier.Send(ctx, "game-start-"+gameID,
 			fmt.Sprintf("🎮 **Game started** (difficulty %d/10)\nGame ID: `%s`", session.difficulty, gameID),
-			discord.ColorBlue)
+			0x3498db)
 	}
 
 	return nil
@@ -324,18 +343,18 @@ func (s *GameService) publishSnapshot(session *GameSession) {
 		if session.cancel != nil {
 			session.cancel()
 		}
-		if s.discord != nil {
+		if s.notifier != nil {
 			winner := snap.Winner
 			if winner == "" {
 				winner = "Draw"
 			}
-			color := discord.ColorYellow
+			color := 0xf39c12
 			if winner == "human" {
-				color = discord.ColorGreen
+				color = 0x2ecc71
 			} else if winner == "ai" {
-				color = discord.ColorRed
+				color = 0xe74c3c
 			}
-			s.discord.Send(context.Background(), "game-over-"+session.game.ID,
+			s.notifier.Send(context.Background(), "game-over-"+session.game.ID,
 				fmt.Sprintf("🏆 **Game Over** — %s wins!\nHuman: %d pts, %d lines | AI: %d pts, %d lines\nDifficulty: %d/10",
 					winner, snap.Human.Score, snap.Human.LinesCleared, snap.AI.Score, snap.AI.LinesCleared, session.difficulty),
 				color)

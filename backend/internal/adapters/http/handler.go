@@ -33,8 +33,10 @@ func (h *GameHandler) createGame(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Difficulty int `json:"difficulty"`
 	}
-	body.Difficulty = 5 // default
-	json.NewDecoder(r.Body).Decode(&body)
+	body.Difficulty = 7 // default
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && r.ContentLength > 0 {
+		h.log.Debug().Err(err).Msg("invalid create game body, using defaults")
+	}
 	gameID := h.svc.CreateGame(body.Difficulty)
 	writeJSON(w, http.StatusCreated, map[string]string{"gameId": gameID})
 }
