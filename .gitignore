@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+apps/web/.next/
+apps/web/out/
+
+# Go
+backend/bin/
+backend/vendor/
+
+# Environment
+.env
+.env.local
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Build
+dist/
+tmp/
