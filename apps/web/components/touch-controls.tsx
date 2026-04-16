@@ -1,26 +1,20 @@
 "use client";
 
 import { useCallback } from "react";
-import { API_URL } from "@/lib/api";
 import { initAudio, playSound } from "@/lib/audio";
+import { queueMove } from "@/lib/move-queue";
 
 interface TouchControlsProps {
   gameId: string;
 }
 
-function sendMove(gameId: string, action: string) {
-  initAudio();
-  playSound(action);
-  fetch(`${API_URL}/api/game/${gameId}/move`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action }),
-  });
-}
-
 export function TouchControls({ gameId }: TouchControlsProps) {
   const move = useCallback(
-    (action: string) => sendMove(gameId, action),
+    (action: string) => {
+      initAudio();
+      playSound(action);
+      queueMove(gameId, action);
+    },
     [gameId]
   );
 

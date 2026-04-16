@@ -2,8 +2,8 @@
 
 import { useEffect } from "react";
 import { KEY_BINDINGS } from "@/lib/constants";
-import { API_URL } from "@/lib/api";
 import { initAudio, playSound } from "@/lib/audio";
+import { queueMove } from "@/lib/move-queue";
 
 export function usePlayerInput(gameId: string | null) {
   useEffect(() => {
@@ -13,13 +13,9 @@ export function usePlayerInput(gameId: string | null) {
       const action = KEY_BINDINGS[e.key];
       if (action) {
         e.preventDefault();
-        initAudio(); // Unlock audio on first keypress
+        initAudio();
         playSound(action);
-        fetch(`${API_URL}/api/game/${gameId}/move`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action }),
-        });
+        queueMove(gameId, action);
       }
     };
 
