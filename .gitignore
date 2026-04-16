@@ -27,3 +27,6 @@ tmp/
 
 # Logs
 logs/
+
+# Wrangler
+.wrangler/
