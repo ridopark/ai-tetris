@@ -154,6 +154,7 @@ const DIFFICULTY_LABELS: Record<number, string> = {
 export default function HomePage() {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
   const [difficulty, setDifficulty] = useState(5);
 
   useEffect(() => {
@@ -174,11 +175,14 @@ export default function HomePage() {
   const handlePlay = async () => {
     initAudio();
     setLoading(true);
+    setError("");
     try {
       const gameId = await createAndStartGame(difficulty);
       router.push(`/game?id=${gameId}`);
-    } catch {
+    } catch (e) {
       setLoading(false);
+      setError("Could not connect to game server. Please try again.");
+      console.error("Game start failed:", e);
     }
   };
 
@@ -250,6 +254,9 @@ export default function HomePage() {
                   How It Works
                 </a>
               </div>
+              {error && (
+                <p className="mt-4 text-sm text-red-400">{error}</p>
+              )}
 
               <StatsBar />
             </div>
