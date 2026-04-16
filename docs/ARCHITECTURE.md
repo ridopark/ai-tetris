@@ -20,7 +20,7 @@
  │           │ REST (moves)     │ SSE (state)      │
  │           ▼                  ▼                  │
  │  ┌───────────────────────────────────────────┐  │
- │  │  Go Backend (api.tetris.ridopark.com)     │  │
+ │  │  Go Backend (tetris-api.ridopark.com)     │  │
  │  │  (OCI Free Tier ARM64 + Caddy + systemd) │  │
  │  │                                           │  │
  │  │  ┌─────────┐  ┌──────────┐  ┌─────────┐  │  │

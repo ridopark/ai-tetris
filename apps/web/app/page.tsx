@@ -183,7 +183,7 @@ export default function HomePage() {
       setLoading(false);
       const msg = e instanceof Error ? e.message : String(e);
       if (msg.includes("Failed to fetch") || msg.includes("NetworkError")) {
-        setError("Could not connect to game server. Your network may be blocking the connection. Try: https://api.tetris.ridopark.com/healthz");
+        setError("Could not connect to game server. Your network may be blocking the connection. Try: https://tetris-api.ridopark.com/healthz");
       } else {
         setError(`Could not start game: ${msg}`);
       }

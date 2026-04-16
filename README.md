@@ -183,7 +183,7 @@ scp tetris-server ubuntu@<oci-vm>:/opt/ai-tetris/
 ssh ubuntu@<oci-vm> "sudo systemctl restart tetris-server"
 
 # Frontend
-cd apps/web && STATIC_EXPORT=1 NEXT_PUBLIC_API_URL=https://api.tetris.ridopark.com npm run build
+cd apps/web && STATIC_EXPORT=1 NEXT_PUBLIC_API_URL=https://tetris-api.ridopark.com npm run build
 npx wrangler pages deploy out/ --project-name=ai-tetris
 ```
 

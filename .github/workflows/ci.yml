@@ -37,7 +37,7 @@ jobs:
 
       - name: Build static export
         working-directory: apps/web
-        run: STATIC_EXPORT=1 NEXT_PUBLIC_API_URL=https://api.tetris.ridopark.com npm run build
+        run: STATIC_EXPORT=1 NEXT_PUBLIC_API_URL=https://tetris-api.ridopark.com npm run build
 
       - name: Upload frontend artifact
         uses: actions/upload-artifact@v4
