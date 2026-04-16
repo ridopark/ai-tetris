@@ -59,8 +59,9 @@ func (h *HybridAI) AIMode() string {
 
 // ForDifficulty creates a difficulty-specific AIPlayer from this HybridAI.
 func (h *HybridAI) ForDifficulty(difficulty int) ports.AIPlayer {
-	// Only use LLM at difficulty 10 -- heuristic is stronger at lower levels
-	llmEveryN := 999 // effectively disabled
+	// Only use LLM at difficulty 10 -- heuristic is stronger at lower levels.
+	// 0 means disabled.
+	llmEveryN := 0
 	if difficulty >= 10 && h.llm != nil {
 		llmEveryN = 4
 	}
@@ -83,8 +84,8 @@ type difficultyAI struct {
 func (d *difficultyAI) ChooseMove(ctx context.Context, board domain.Board, piece domain.PieceType) (ports.Placement, error) {
 	d.moveCount++
 
-	// Only call LLM every Nth move to save API costs (~75% reduction)
-	useLLM := d.hybrid.llm != nil && (d.moveCount%d.llmEveryN == 0)
+	// Only call LLM every Nth move. 0 means disabled.
+	useLLM := d.llmEveryN > 0 && d.hybrid.llm != nil && (d.moveCount%d.llmEveryN == 0)
 
 	if useLLM {
 		placement, err := d.hybrid.llm.ChooseMove(ctx, board, piece)

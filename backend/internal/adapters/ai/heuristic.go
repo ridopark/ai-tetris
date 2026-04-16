@@ -34,7 +34,7 @@ type scoredPlacement struct {
 }
 
 // HeuristicAI evaluates all possible placements and picks one based on difficulty.
-// Difficulty 1-10: at 10 always picks the best move, at 1 picks randomly from the top 80%.
+// Difficulty 8+: always picks the best move. Lower difficulties pick randomly from top candidates.
 type HeuristicAI struct {
 	Weights    AIWeights
 	Difficulty int // 1-10
@@ -51,7 +51,7 @@ func NewHeuristicAI(weights AIWeights, difficulty int) *HeuristicAI {
 }
 
 func (h *HeuristicAI) ChooseMove(_ context.Context, board domain.Board, pieceType domain.PieceType) (ports.Placement, error) {
-	var candidates []scoredPlacement
+	candidates := make([]scoredPlacement, 0, 56) // 4 rotations * ~14 columns
 
 	for rot := 0; rot < 4; rot++ {
 		for x := -2; x < domain.BoardWidth+2; x++ {
@@ -91,8 +91,7 @@ func (h *HeuristicAI) ChooseMove(_ context.Context, board domain.Board, pieceTyp
 	})
 
 	// At difficulty 8+, always pick the best move.
-	// At lower difficulty, pick from top N candidates:
-	//   diff 1: top 20%, diff 5: top 8%, diff 7: top 3%
+	// At lower difficulty, pick from top N candidates.
 	topN := 1
 	if h.Difficulty < 8 {
 		frac := 1.0 - float64(h.Difficulty-1)/7.0 // 1.0 at diff=1, 0.0 at diff=8
