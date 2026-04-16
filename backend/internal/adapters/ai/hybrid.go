@@ -59,13 +59,10 @@ func (h *HybridAI) AIMode() string {
 
 // ForDifficulty creates a difficulty-specific AIPlayer from this HybridAI.
 func (h *HybridAI) ForDifficulty(difficulty int) ports.AIPlayer {
-	// Use LLM every 4th move to save costs (~75% reduction).
-	// At difficulty 10, use every 2nd move for stronger play.
-	llmEveryN := 4
-	if difficulty >= 10 {
-		llmEveryN = 2
-	} else if difficulty <= 5 {
-		llmEveryN = 6
+	// Only use LLM at difficulty 10 -- heuristic is stronger at lower levels
+	llmEveryN := 999 // effectively disabled
+	if difficulty >= 10 && h.llm != nil {
+		llmEveryN = 4
 	}
 	return &difficultyAI{
 		hybrid:     h,

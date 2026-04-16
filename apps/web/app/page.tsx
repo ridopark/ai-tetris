@@ -155,7 +155,7 @@ export default function HomePage() {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [difficulty, setDifficulty] = useState(5);
+  const [difficulty, setDifficulty] = useState(7);
 
   useEffect(() => {
     const apiUrl = process.env.NEXT_PUBLIC_API_URL || "";

@@ -198,7 +198,11 @@ func (s *GameService) runAILoop(ctx context.Context, session *GameSession) {
 		}
 
 		// Execute placement step-by-step with delays to look human-like
-		moveDelay := 80 * time.Millisecond // delay between each move action
+		// Faster at higher difficulty
+		moveDelay := time.Duration(100-session.difficulty*5) * time.Millisecond
+		if moveDelay < 30*time.Millisecond {
+			moveDelay = 30 * time.Millisecond
+		}
 
 		// Step 1: Rotate to target (one rotation at a time with delay)
 		for s.isAIActive(session) {
@@ -289,15 +293,19 @@ func (s *GameService) runAILoop(ctx context.Context, session *GameSession) {
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(40 * time.Millisecond):
+			case <-time.After(moveDelay / 2):
 			}
 		}
 
-		// Brief pause before next piece
+		// Brief pause before next piece (faster at higher difficulty)
+		pauseDelay := time.Duration(200-session.difficulty*15) * time.Millisecond
+		if pauseDelay < 50*time.Millisecond {
+			pauseDelay = 50 * time.Millisecond
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(150 * time.Millisecond):
+		case <-time.After(pauseDelay):
 		}
 	}
 }

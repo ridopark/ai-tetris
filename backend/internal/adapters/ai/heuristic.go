@@ -90,13 +90,13 @@ func (h *HeuristicAI) ChooseMove(_ context.Context, board domain.Board, pieceTyp
 		return candidates[i].score > candidates[j].score
 	})
 
-	// At difficulty 10, always pick the best.
-	// At lower difficulty, pick randomly from the top N candidates.
-	// topN ranges from 1 (difficulty 10) to ~40% of candidates (difficulty 1).
+	// At difficulty 8+, always pick the best move.
+	// At lower difficulty, pick from top N candidates:
+	//   diff 1: top 20%, diff 5: top 8%, diff 7: top 3%
 	topN := 1
-	if h.Difficulty < 10 {
-		frac := 1.0 - float64(h.Difficulty-1)/9.0 // 1.0 at diff=1, 0.0 at diff=10
-		topN = int(math.Max(2, math.Ceil(frac*float64(len(candidates))*0.4)))
+	if h.Difficulty < 8 {
+		frac := 1.0 - float64(h.Difficulty-1)/7.0 // 1.0 at diff=1, 0.0 at diff=8
+		topN = int(math.Max(2, math.Ceil(frac*float64(len(candidates))*0.2)))
 		if topN > len(candidates) {
 			topN = len(candidates)
 		}
