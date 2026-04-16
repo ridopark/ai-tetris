@@ -181,7 +181,12 @@ export default function HomePage() {
       router.push(`/game?id=${gameId}`);
     } catch (e) {
       setLoading(false);
-      setError("Could not connect to game server. Please try again.");
+      const msg = e instanceof Error ? e.message : String(e);
+      if (msg.includes("Failed to fetch") || msg.includes("NetworkError")) {
+        setError("Could not connect to game server. Your network may be blocking the connection. Try: https://api.tetris.ridopark.com/healthz");
+      } else {
+        setError(`Could not start game: ${msg}`);
+      }
       console.error("Game start failed:", e);
     }
   };
