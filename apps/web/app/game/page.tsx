@@ -79,8 +79,21 @@ function GameContent() {
           humanLines={state.human.linesCleared}
           aiLines={state.ai.linesCleared}
         />
-        <div className="flex flex-1 flex-col items-center gap-3 py-2 px-2 overflow-auto">
-          {/* Human board with compact side panels */}
+        <div className="flex flex-1 flex-col items-center gap-2 py-1 px-2 overflow-auto">
+          {/* AI board on top (compact) */}
+          <div className="flex items-start gap-2">
+            <TetrisBoard player={state.ai} label="AI" cellSize={12} />
+            <div className="flex flex-col gap-1 mt-4 text-xs">
+              <ScorePanel player={state.ai} />
+              {state.aiMode === "haiku" ? (
+                <div className="text-[8px] text-indigo-400 text-center">Claude Haiku</div>
+              ) : (
+                <div className="text-[8px] text-gray-600 text-center">Heuristic</div>
+              )}
+            </div>
+          </div>
+
+          {/* Human board */}
           <div className="flex items-start gap-2">
             <div className="flex flex-col gap-1 mt-4">
               <HoldPiece pieceType={state.human.hold} />
@@ -94,14 +107,6 @@ function GameContent() {
 
           {/* Touch controls */}
           <TouchControls gameId={gameId} />
-
-          {/* AI board (smaller) */}
-          <div className="flex items-start gap-2 opacity-80">
-            <TetrisBoard player={state.ai} label="AI" cellSize={14} />
-            <div className="flex flex-col gap-1 mt-4">
-              <ScorePanel player={state.ai} />
-            </div>
-          </div>
         </div>
       </>
     );

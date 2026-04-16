@@ -236,13 +236,13 @@ func (g *Game) lockPiece(p *Player) int {
 		garbage := GarbageLines(cleared)
 		g.SendGarbage(p.ID, garbage)
 	}
-	// Check if board is topped out after locking
-	if p.Board.IsTopOut() {
-		p.Alive = false
+	if !p.Alive {
+		// Player died from garbage
 		g.checkGameOver()
 		return cleared
 	}
 	if !p.SpawnNext() {
+		// Can't spawn next piece -- board is full
 		g.checkGameOver()
 	}
 	return cleared

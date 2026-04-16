@@ -160,19 +160,23 @@ func (s *GameService) runHumanLoop(ctx context.Context, session *GameSession) {
 	}
 }
 
+func (s *GameService) isAIActive(session *GameSession) bool {
+	session.mu.RLock()
+	defer session.mu.RUnlock()
+	return session.game.AI.Alive && session.game.State == domain.GamePlaying
+}
+
 func (s *GameService) runAILoop(ctx context.Context, session *GameSession) {
 	for {
+		if !s.isAIActive(session) {
+			return
+		}
+
 		session.mu.RLock()
-		alive := session.game.AI.Alive
-		state := session.game.State
 		current := session.game.AI.Current
 		board := session.game.AI.Board.Clone()
 		level := session.game.AI.Level
 		session.mu.RUnlock()
-
-		if !alive || state != domain.GamePlaying {
-			return
-		}
 
 		if current == nil {
 			time.Sleep(50 * time.Millisecond)
@@ -197,7 +201,7 @@ func (s *GameService) runAILoop(ctx context.Context, session *GameSession) {
 		moveDelay := 80 * time.Millisecond // delay between each move action
 
 		// Step 1: Rotate to target (one rotation at a time with delay)
-		for {
+		for s.isAIActive(session) {
 			session.mu.RLock()
 			ai := session.game.AI
 			if ai.Current == nil || ai.Current.Rotation == placement.Rotation {
@@ -219,7 +223,7 @@ func (s *GameService) runAILoop(ctx context.Context, session *GameSession) {
 		}
 
 		// Step 2: Move to target X (one column at a time with delay)
-		for {
+		for s.isAIActive(session) {
 			session.mu.RLock()
 			ai := session.game.AI
 			if ai.Current == nil || ai.Current.X == placement.X {
@@ -250,10 +254,9 @@ func (s *GameService) runAILoop(ctx context.Context, session *GameSession) {
 		piecesBeforeDrop := session.game.AI.PiecesPlaced
 		session.mu.RUnlock()
 
-		for {
+		for s.isAIActive(session) {
 			session.mu.RLock()
 			ai := session.game.AI
-			// Piece locked when PiecesPlaced increments or Current is nil with new piece
 			if ai.PiecesPlaced > piecesBeforeDrop || ai.Current == nil {
 				session.mu.RUnlock()
 				break
