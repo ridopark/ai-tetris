@@ -1,0 +1,23 @@
+services:
+  tetris-server:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile
+    container_name: tetris-server
+    ports:
+      - "8080:8080"
+    environment:
+      - AI_DIFFICULTY=7
+      - ENV=production
+
+  web:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile.web
+    container_name: tetris-web
+    depends_on:
+      - tetris-server
+    ports:
+      - "3000:3000"
+    environment:
+      - BACKEND_URL=http://tetris-server:8080

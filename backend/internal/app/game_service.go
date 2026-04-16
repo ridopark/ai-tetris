@@ -1,0 +1,361 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/ridopark/ai-tetris/backend/internal/adapters/discord"
+	"github.com/ridopark/ai-tetris/backend/internal/domain"
+	"github.com/ridopark/ai-tetris/backend/internal/ports"
+	"github.com/rs/zerolog"
+)
+
+type GameSession struct {
+	game       *domain.Game
+	cancel     context.CancelFunc
+	humanCh    chan domain.Action
+	ai         ports.AIPlayer
+	difficulty int
+	mu         sync.RWMutex
+}
+
+type GameService struct {
+	games     map[string]*GameSession
+	eventBus  ports.EventBus
+	aiFactory ports.AIFactory
+	discord   *discord.Notifier
+	mu        sync.RWMutex
+	log       zerolog.Logger
+}
+
+func NewGameService(eventBus ports.EventBus, aiFactory ports.AIFactory, discordNotifier *discord.Notifier, log zerolog.Logger) *GameService {
+	return &GameService{
+		games:     make(map[string]*GameSession),
+		eventBus:  eventBus,
+		aiFactory: aiFactory,
+		discord:   discordNotifier,
+		log:       log.With().Str("component", "game-service").Logger(),
+	}
+}
+
+func (s *GameService) CreateGame(difficulty int) string {
+	if difficulty < 1 {
+		difficulty = 1
+	}
+	if difficulty > 10 {
+		difficulty = 10
+	}
+	id := uuid.New().String()[:8]
+	game := domain.NewGame(id)
+	session := &GameSession{
+		game:       game,
+		humanCh:    make(chan domain.Action, 32),
+		ai:         s.aiFactory.ForDifficulty(difficulty),
+		difficulty: difficulty,
+	}
+	s.mu.Lock()
+	s.games[id] = session
+	s.mu.Unlock()
+
+	s.publishEvent(id, domain.EventGameCreated, game.Snapshot())
+	s.log.Info().Str("gameId", id).Int("difficulty", difficulty).Msg("game created")
+	return id
+}
+
+func (s *GameService) StartGame(gameID string) error {
+	session := s.getSession(gameID)
+	if session == nil {
+		return errGameNotFound(gameID)
+	}
+
+	session.mu.Lock()
+	err := session.game.Start()
+	session.mu.Unlock()
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	session.cancel = cancel
+
+	go s.runHumanLoop(ctx, session)
+	go s.runAILoop(ctx, session)
+
+	s.publishSnapshot(session)
+	s.log.Info().Str("gameId", gameID).Msg("game started")
+
+	if s.discord != nil {
+		s.discord.Send(ctx, "game-start-"+gameID,
+			fmt.Sprintf("🎮 **Game started** (difficulty %d/10)\nGame ID: `%s`", session.difficulty, gameID),
+			discord.ColorBlue)
+	}
+
+	return nil
+}
+
+func (s *GameService) ProcessMove(gameID string, action domain.Action) error {
+	session := s.getSession(gameID)
+	if session == nil {
+		return errGameNotFound(gameID)
+	}
+	select {
+	case session.humanCh <- action:
+	default:
+		// Drop input if buffer full
+	}
+	return nil
+}
+
+func (s *GameService) GetState(gameID string) (*domain.GameTickPayload, error) {
+	session := s.getSession(gameID)
+	if session == nil {
+		return nil, errGameNotFound(gameID)
+	}
+	session.mu.RLock()
+	snap := session.game.Snapshot()
+	session.mu.RUnlock()
+	return &snap, nil
+}
+
+func (s *GameService) runHumanLoop(ctx context.Context, session *GameSession) {
+	for {
+		session.mu.RLock()
+		level := session.game.Human.Level
+		alive := session.game.Human.Alive
+		state := session.game.State
+		session.mu.RUnlock()
+
+		if !alive || state != domain.GamePlaying {
+			return
+		}
+
+		tick := domain.TickInterval(level)
+		timer := time.NewTimer(tick)
+
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case action := <-session.humanCh:
+			timer.Stop()
+			session.mu.Lock()
+			linesCleared, _ := session.game.ProcessMove("human", action)
+			if linesCleared > 0 {
+				garbage := domain.GarbageLines(linesCleared)
+				if garbage > 0 {
+					s.publishEvent(session.game.ID, domain.EventGarbageSent, nil)
+				}
+			}
+			session.mu.Unlock()
+			s.publishSnapshot(session)
+		case <-timer.C:
+			session.mu.Lock()
+			session.game.Tick("human")
+			session.mu.Unlock()
+			s.publishSnapshot(session)
+		}
+	}
+}
+
+func (s *GameService) runAILoop(ctx context.Context, session *GameSession) {
+	for {
+		session.mu.RLock()
+		alive := session.game.AI.Alive
+		state := session.game.State
+		current := session.game.AI.Current
+		board := session.game.AI.Board.Clone()
+		level := session.game.AI.Level
+		session.mu.RUnlock()
+
+		if !alive || state != domain.GamePlaying {
+			return
+		}
+
+		if current == nil {
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+
+		tickInterval := domain.TickInterval(level)
+
+		// AI decides where to place the piece
+		placement, err := session.ai.ChooseMove(ctx, board, current.Type)
+		if err != nil {
+			s.log.Warn().Err(err).Msg("AI move failed, using gravity only")
+			time.Sleep(tickInterval)
+			session.mu.Lock()
+			session.game.Tick("ai")
+			session.mu.Unlock()
+			s.publishSnapshot(session)
+			continue
+		}
+
+		// Execute placement step-by-step with delays to look human-like
+		moveDelay := 80 * time.Millisecond // delay between each move action
+
+		// Step 1: Rotate to target (one rotation at a time with delay)
+		for {
+			session.mu.RLock()
+			ai := session.game.AI
+			if ai.Current == nil || ai.Current.Rotation == placement.Rotation {
+				session.mu.RUnlock()
+				break
+			}
+			session.mu.RUnlock()
+
+			session.mu.Lock()
+			session.game.ProcessMove("ai", domain.ActionRotateCW)
+			session.mu.Unlock()
+			s.publishSnapshot(session)
+
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(moveDelay):
+			}
+		}
+
+		// Step 2: Move to target X (one column at a time with delay)
+		for {
+			session.mu.RLock()
+			ai := session.game.AI
+			if ai.Current == nil || ai.Current.X == placement.X {
+				session.mu.RUnlock()
+				break
+			}
+			dir := domain.ActionRight
+			if ai.Current.X > placement.X {
+				dir = domain.ActionLeft
+			}
+			session.mu.RUnlock()
+
+			session.mu.Lock()
+			session.game.ProcessMove("ai", dir)
+			session.mu.Unlock()
+			s.publishSnapshot(session)
+
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(moveDelay):
+			}
+		}
+
+		// Step 3: Let gravity drop the piece naturally via soft drops
+		// Track pieces placed to detect when the current piece locks
+		session.mu.RLock()
+		piecesBeforeDrop := session.game.AI.PiecesPlaced
+		session.mu.RUnlock()
+
+		for {
+			session.mu.RLock()
+			ai := session.game.AI
+			// Piece locked when PiecesPlaced increments or Current is nil with new piece
+			if ai.PiecesPlaced > piecesBeforeDrop || ai.Current == nil {
+				session.mu.RUnlock()
+				break
+			}
+			prevY := -1
+			if ai.Current != nil {
+				prevY = ai.Current.Y
+			}
+			session.mu.RUnlock()
+
+			// Try soft drop
+			session.mu.Lock()
+			session.game.ProcessMove("ai", domain.ActionSoftDrop)
+			newY := -1
+			if session.game.AI.Current != nil {
+				newY = session.game.AI.Current.Y
+			}
+			session.mu.Unlock()
+			s.publishSnapshot(session)
+
+			// If soft drop didn't move the piece, it's at the bottom -- use Tick to lock it
+			if prevY == newY {
+				session.mu.Lock()
+				session.game.Tick("ai")
+				session.mu.Unlock()
+				s.publishSnapshot(session)
+				break
+			}
+
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(40 * time.Millisecond):
+			}
+		}
+
+		// Brief pause before next piece
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+}
+
+func (s *GameService) publishSnapshot(session *GameSession) {
+	session.mu.RLock()
+	snap := session.game.Snapshot()
+	snap.AIMode = s.aiFactory.AIMode()
+	snap.Difficulty = session.difficulty
+	state := session.game.State
+	session.mu.RUnlock()
+
+	eventType := domain.EventGameTick
+	if state == domain.GameOver {
+		eventType = domain.EventGameOver
+		if session.cancel != nil {
+			session.cancel()
+		}
+		if s.discord != nil {
+			winner := snap.Winner
+			if winner == "" {
+				winner = "Draw"
+			}
+			color := discord.ColorYellow
+			if winner == "human" {
+				color = discord.ColorGreen
+			} else if winner == "ai" {
+				color = discord.ColorRed
+			}
+			s.discord.Send(context.Background(), "game-over-"+session.game.ID,
+				fmt.Sprintf("🏆 **Game Over** — %s wins!\nHuman: %d pts, %d lines | AI: %d pts, %d lines\nDifficulty: %d/10",
+					winner, snap.Human.Score, snap.Human.LinesCleared, snap.AI.Score, snap.AI.LinesCleared, session.difficulty),
+				color)
+		}
+	}
+	s.publishEvent(session.game.ID, eventType, snap)
+}
+
+func (s *GameService) publishEvent(gameID string, eventType domain.EventType, payload interface{}) {
+	s.eventBus.Publish(domain.Event{
+		Type:       eventType,
+		GameID:     gameID,
+		OccurredAt: time.Now(),
+		Payload:    payload,
+	})
+}
+
+func (s *GameService) getSession(gameID string) *GameSession {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.games[gameID]
+}
+
+type gameNotFoundError struct {
+	id string
+}
+
+func (e *gameNotFoundError) Error() string {
+	return "game not found: " + e.id
+}
+
+func errGameNotFound(id string) error {
+	return &gameNotFoundError{id: id}
+}
