@@ -33,13 +33,82 @@ Competitive Tetris where you play against an AI opponent powered by Claude Haiku
 4. **Send garbage** -- clear 2+ lines to push garbage rows onto the AI's board
 5. **Win** -- the opponent whose board fills up first loses
 
-### AI Strategy
+### How the AI Brain Works
 
-The AI uses a hybrid approach:
-- **Claude Haiku** evaluates the board and picks placements (called every Nth move based on difficulty)
-- **Heuristic fallback** scores all possible placements by aggregate height, line clears, holes, and bumpiness
-- At high game speeds, switches to heuristic-only to avoid latency
-- Cost: ~$0.01 per game
+The AI uses Claude Haiku as its primary brain with a weighted heuristic as fallback.
+
+#### 1. Board State Capture
+
+The Go backend snapshots the AI's board (bottom 8 rows to save tokens) and sends it to Haiku:
+
+```
+Tetris board (bottom 8 rows, '.'=empty '#'=filled):
+..........
+..........
+..........
+..........
+..#.......
+..##......
+.###.##.#.
+####.#####
+Piece: T. Rotations 0-3, X=left column (0-9).
+Reply ONLY: {"rotation":N,"x":N}
+```
+
+#### 2. API Call to Claude Haiku
+
+- **Model**: `claude-haiku-4-5-20251001`
+- **System prompt**: Forces JSON-only output -- no explanation, no markdown
+- **Max tokens**: 30 (keeps responses short)
+- **Timeout**: 3 seconds
+
+#### 3. Parse & Validate
+
+Haiku responds with `{"rotation":2,"x":4}`. The backend:
+- Extracts JSON from the response
+- Validates the placement is legal on the board
+- If invalid, tries nearby X positions (LLM is sometimes off by 1-2 columns)
+- If still invalid, falls back to heuristic
+
+#### 4. Human-Like Execution
+
+The AI doesn't instant-drop. It moves like a human:
+- Rotates one step at a time (80ms between each)
+- Slides left/right one column at a time (80ms between each)
+- Soft drops row by row (40ms per row) instead of hard dropping
+
+#### 5. Cost Control
+
+Haiku isn't called for every piece:
+
+| Difficulty | Haiku called | Other moves | Cost/game |
+|---|---|---|---|
+| 1-5 (Easy) | Every 6th piece | Heuristic | ~$0.007 |
+| 6-9 (Hard) | Every 4th piece | Heuristic | ~$0.01 |
+| 10 (Impossible) | Every 2nd piece | Heuristic | ~$0.02 |
+
+#### 6. Fallback Chain
+
+```
+Haiku API call
+  |-- Success --> use LLM placement
+  |-- Timeout (>3s) --> heuristic
+  |-- API error --> heuristic + Discord alert (once)
+  |-- Invalid JSON --> heuristic
+  |-- Invalid placement --> try nearby positions --> heuristic
+```
+
+Discord alerts fire only on state transitions (not every move).
+
+#### The Heuristic Fallback
+
+When the heuristic plays instead of Haiku, it:
+1. Tries every possible (rotation, column) combination
+2. Simulates dropping the piece to the bottom
+3. Scores the resulting board: aggregate height (-0.51), lines cleared (+0.76), holes (-0.36), bumpiness (-0.18)
+4. At lower difficulties, randomly picks from the top N% of moves instead of always the best
+
+**Code**: `backend/internal/adapters/ai/llm.go` (Haiku), `heuristic.go` (evaluation), `hybrid.go` (orchestration)
 
 ## Local Development
 
