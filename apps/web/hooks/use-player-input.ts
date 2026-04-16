@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { KEY_BINDINGS } from "@/lib/constants";
+import { API_URL } from "@/lib/api";
 import { initAudio, playSound } from "@/lib/audio";
 
 export function usePlayerInput(gameId: string | null) {
@@ -14,7 +15,7 @@ export function usePlayerInput(gameId: string | null) {
         e.preventDefault();
         initAudio(); // Unlock audio on first keypress
         playSound(action);
-        fetch(`/api/game/${gameId}/move`, {
+        fetch(`${API_URL}/api/game/${gameId}/move`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action }),

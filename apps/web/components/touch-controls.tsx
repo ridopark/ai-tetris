@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback } from "react";
+import { API_URL } from "@/lib/api";
 import { initAudio, playSound } from "@/lib/audio";
 
 interface TouchControlsProps {
@@ -10,7 +11,7 @@ interface TouchControlsProps {
 function sendMove(gameId: string, action: string) {
   initAudio();
   playSound(action);
-  fetch(`/api/game/${gameId}/move`, {
+  fetch(`${API_URL}/api/game/${gameId}/move`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ action }),

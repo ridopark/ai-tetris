@@ -1,0 +1,149 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [master]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Test
+        working-directory: backend
+        run: go test ./...
+
+      - name: Build (verify compilation)
+        working-directory: backend
+        run: GOOS=linux GOARCH=arm64 go build -o /dev/null ./cmd/tetris-server
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        working-directory: apps/web
+        run: npm ci
+
+      - name: Build static export
+        working-directory: apps/web
+        run: STATIC_EXPORT=1 NEXT_PUBLIC_API_URL=https://api.tetris.ridopark.com npm run build
+
+      - name: Upload frontend artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-out
+          path: apps/web/out/
+
+  deploy-frontend:
+    needs: [test, frontend-build]
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-out
+          path: out/
+
+      - name: Deploy to Cloudflare Pages
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy out/ --project-name=ai-tetris
+
+  deploy-backend:
+    needs: [test]
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Build arm64 binary
+        working-directory: backend
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o tetris-server ./cmd/tetris-server
+
+      - name: Deploy to OCI
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.OCI_HOST }}
+          username: ${{ secrets.OCI_USER }}
+          key: ${{ secrets.OCI_SSH_KEY }}
+          script: |
+            # Create dir if needed
+            sudo mkdir -p /opt/ai-tetris
+            sudo chown ubuntu:ubuntu /opt/ai-tetris
+
+      - name: Copy binary to OCI
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.OCI_HOST }}
+          username: ${{ secrets.OCI_USER }}
+          key: ${{ secrets.OCI_SSH_KEY }}
+          source: backend/tetris-server
+          target: /opt/ai-tetris/
+          strip_components: 1
+
+      - name: Restart service
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.OCI_HOST }}
+          username: ${{ secrets.OCI_USER }}
+          key: ${{ secrets.OCI_SSH_KEY }}
+          script: |
+            # Create .env if it doesn't exist
+            if [ ! -f /opt/ai-tetris/.env ]; then
+              cat > /opt/ai-tetris/.env << 'ENVEOF'
+            PORT=8091
+            ANTHROPIC_API_KEY=${{ secrets.ANTHROPIC_API_KEY }}
+            DISCORD_WEBHOOK_URL=${{ secrets.DISCORD_WEBHOOK_URL }}
+            ENV=production
+            ENVEOF
+            fi
+
+            # Install systemd service if needed
+            if [ ! -f /etc/systemd/system/tetris-server.service ]; then
+              sudo tee /etc/systemd/system/tetris-server.service << 'SVCEOF'
+            [Unit]
+            Description=AI Tetris Server
+            After=network.target
+
+            [Service]
+            Type=simple
+            User=ubuntu
+            WorkingDirectory=/opt/ai-tetris
+            ExecStart=/opt/ai-tetris/tetris-server
+            EnvironmentFile=/opt/ai-tetris/.env
+            Restart=on-failure
+            RestartSec=5
+            ProtectSystem=strict
+            ReadWritePaths=/opt/ai-tetris
+            NoNewPrivileges=true
+            PrivateTmp=true
+
+            [Install]
+            WantedBy=multi-user.target
+            SVCEOF
+              sudo systemctl daemon-reload
+              sudo systemctl enable tetris-server
+            fi
+
+            # Restart
+            sudo systemctl restart tetris-server
+            sleep 2
+            sudo systemctl is-active tetris-server
+            curl -s http://localhost:8091/healthz || echo "Health check failed"

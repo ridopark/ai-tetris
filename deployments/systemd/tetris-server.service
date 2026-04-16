@@ -1,0 +1,21 @@
+[Unit]
+Description=AI Tetris Server
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/ai-tetris
+ExecStart=/opt/ai-tetris/tetris-server
+EnvironmentFile=/opt/ai-tetris/.env
+Restart=on-failure
+RestartSec=5
+
+# Security hardening
+ProtectSystem=strict
+ReadWritePaths=/opt/ai-tetris
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

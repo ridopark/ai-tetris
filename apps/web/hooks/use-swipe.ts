@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { API_URL } from "@/lib/api";
 import { playSound } from "@/lib/audio";
 
 const SWIPE_THRESHOLD = 30;
@@ -51,7 +52,7 @@ export function useSwipe(gameId: string | null) {
 
       if (action) {
         playSound(action);
-        fetch(`/api/game/${gameId}/move`, {
+        fetch(`${API_URL}/api/game/${gameId}/move`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action }),

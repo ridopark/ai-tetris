@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { GameTickPayload } from "@/lib/types";
+import { API_URL } from "@/lib/api";
 import { initAudio, playSound, startMusic, stopMusic } from "@/lib/audio";
 
 export function useGameState(gameId: string | null) {
@@ -13,7 +14,7 @@ export function useGameState(gameId: string | null) {
   useEffect(() => {
     if (!gameId) return;
 
-    const es = new EventSource(`/api/events?gameId=${gameId}`);
+    const es = new EventSource(`${API_URL}/api/events?gameId=${gameId}`);
     eventSourceRef.current = es;
 
     es.addEventListener("GameTick", (e) => {

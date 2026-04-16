@@ -157,7 +157,8 @@ export default function HomePage() {
   const [difficulty, setDifficulty] = useState(5);
 
   useEffect(() => {
-    fetch("/api/visit", { method: "POST" }).catch(() => {});
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL || "";
+    fetch(`${apiUrl}/api/visit`, { method: "POST" }).catch(() => {});
     // Unlock audio on any interaction with the landing page
     const unlock = () => initAudio();
     window.addEventListener("click", unlock);
