@@ -44,7 +44,7 @@ if tmux has-session -t tetris-web 2>/dev/null; then
   tmux kill-session -t tetris-web
 fi
 tmux new-session -d -s tetris-web \
-  "cd $ROOT/apps/web && PORT=3002 BACKEND_URL=http://localhost:8082 NEXT_PUBLIC_BACKEND_URL=http://localhost:8082 npm run dev 2>&1 | tee $ROOT/logs/tetris-web.log"
+  "cd $ROOT/apps/web && PORT=3002 BACKEND_URL=http://localhost:8082 NEXT_PUBLIC_API_URL=http://localhost:8082 npm run dev 2>&1 | tee $ROOT/logs/tetris-web.log"
 echo "tetris-web started in tmux"
 
 sleep 2
