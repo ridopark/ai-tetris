@@ -7,6 +7,9 @@ import { PIECE_COLORS } from "@/lib/constants";
 import { initAudio } from "@/lib/audio";
 import { Header } from "@/components/header";
 import { Footer } from "@/components/footer";
+import { TetrisBoard } from "@/components/tetris-board";
+import { demoSnapshot, initialDemoState, stepDemo } from "@/lib/demo-game";
+import { playerLabel } from "@/lib/players";
 
 const features = [
   {
@@ -63,55 +66,39 @@ function FloatingBlock({ piece, delay, left, size }: { piece: string; delay: num
   );
 }
 
-function HeroMockup() {
-  const [tick, setTick] = useState(0);
+// Frame interval per board: the bots play at different speeds, as in a real game.
+const DEMO_PLAYERS = [
+  { id: "human", intervalMs: 90 },
+  { id: "haiku", intervalMs: 70 },
+  { id: "haiku-thinking", intervalMs: 120 },
+  { id: "heuristic", intervalMs: 40 },
+];
+
+function DemoBoard({ id, intervalMs, cellSize }: { id: string; intervalMs: number; cellSize: number }) {
+  const [state, setState] = useState(initialDemoState);
 
   useEffect(() => {
-    const interval = setInterval(() => setTick((t) => t + 1), 600);
+    const interval = setInterval(() => setState(stepDemo), intervalMs);
     return () => clearInterval(interval);
-  }, []);
+  }, [intervalMs]);
 
-  // Animated mini board
-  const rows = 8;
-  const cols = 6;
-  const board = Array.from({ length: rows }, (_, r) =>
-    Array.from({ length: cols }, (_, c) => {
-      // Build up a pattern that changes with tick
-      if (r >= rows - 2) return (c + tick) % 3 !== 0 ? ((c + r) % 7) + 1 : 0;
-      if (r >= rows - 3 && c > 1 && c < 5) return tick % 4 === 0 ? 3 : 0;
-      return 0;
-    })
-  );
+  return <TetrisBoard player={demoSnapshot(state, id)} label={playerLabel(id)} cellSize={cellSize} />;
+}
 
-  // Active piece
-  const pieceIdx = tick % 7;
-  const pieceCol = (tick * 2) % (cols - 1);
-  const pieceRow = Math.min(tick % 4, rows - 4);
+function HeroMockup() {
+  const [human, ...opponents] = DEMO_PLAYERS;
 
   return (
     <div className="relative mx-auto">
       <div
-        className="rounded-xl border border-gray-800 p-2"
+        className="flex flex-col-reverse sm:flex-row items-center sm:items-start gap-4 rounded-xl border border-gray-800 p-4"
         style={{ background: "#0a0a14", boxShadow: "0 0 60px rgba(99,102,241,0.15), 0 20px 40px rgba(0,0,0,0.5)" }}
       >
-        <div style={{ display: "grid", gridTemplateColumns: `repeat(${cols}, 18px)`, gridTemplateRows: `repeat(${rows}, 18px)`, gap: "2px" }}>
-          {board.flatMap((row, r) =>
-            row.map((cell, c) => {
-              const isActive = r >= pieceRow && r < pieceRow + 2 && c >= pieceCol && c < pieceCol + 2;
-              const color = isActive ? PIECE_COLORS[pieceIdx + 1] : cell > 0 ? PIECE_COLORS[cell] : "#0d0d18";
-              return (
-                <div
-                  key={`${r}-${c}`}
-                  style={{
-                    backgroundColor: color,
-                    borderRadius: "2px",
-                    boxShadow: (isActive || cell > 0) ? `0 0 6px ${color}60` : "none",
-                    transition: "background-color 0.3s",
-                  }}
-                />
-              );
-            })
-          )}
+        <DemoBoard {...human} cellSize={13} />
+        <div className="flex items-start gap-3">
+          {opponents.map((opponent) => (
+            <DemoBoard key={opponent.id} {...opponent} cellSize={6} />
+          ))}
         </div>
       </div>
 
