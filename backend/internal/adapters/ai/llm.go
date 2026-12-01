@@ -15,7 +15,14 @@ import (
 	"github.com/rs/zerolog"
 )
 
-const llmTimeout = 3 * time.Second
+// A thinking move spends a few hundred tokens reasoning before the answer, so
+// it gets a larger token budget and more time.
+const (
+	llmTimeout         = 3 * time.Second
+	llmThinkingTimeout = 6 * time.Second
+	llmMaxTokens       = 30
+	llmThinkingTokens  = 2000
+)
 
 // choiceFormat constrains the reply to the bare choice; without it the
 // models tend to reason in prose until max_tokens.
@@ -23,25 +30,21 @@ var choiceFormat = json.RawMessage(`{"type":"json_schema","schema":{"type":"obje
 
 // LLMAI uses a Claude model to decide piece placement.
 type LLMAI struct {
-	apiKey          string
-	model           string
-	minimalThinking bool
-	httpClient      *http.Client
-	log             zerolog.Logger
+	apiKey     string
+	model      string
+	thinking   bool
+	httpClient *http.Client
+	log        zerolog.Logger
 }
 
-// minimalThinking is for models that think by default and reject disabled
-// thinking (Claude Sonnet 5.5): it limits thinking to between tool calls and
-// lowers effort so a move fits in llmTimeout. Older models reject both fields.
-func NewLLMAI(apiKey, model string, minimalThinking bool, log zerolog.Logger) *LLMAI {
+// thinking chooses between the model's default thinking and none at all.
+func NewLLMAI(apiKey, model string, thinking bool, log zerolog.Logger) *LLMAI {
 	return &LLMAI{
-		apiKey:          apiKey,
-		model:           model,
-		minimalThinking: minimalThinking,
-		httpClient: &http.Client{
-			Timeout: llmTimeout,
-		},
-		log: log.With().Str("component", "llm-ai").Logger(),
+		apiKey:     apiKey,
+		model:      model,
+		thinking:   thinking,
+		httpClient: &http.Client{},
+		log:        log.With().Str("component", "llm-ai").Logger(),
 	}
 }
 
@@ -60,7 +63,6 @@ type anthropicThinking struct {
 }
 
 type anthropicOutputConfig struct {
-	Effort string          `json:"effort,omitempty"`
 	Format json.RawMessage `json:"format"`
 }
 
@@ -88,7 +90,7 @@ func (l *LLMAI) ChooseMove(ctx context.Context, board domain.Board, pieceType do
 
 	reqBody := anthropicRequest{
 		Model:     l.model,
-		MaxTokens: 30,
+		MaxTokens: llmMaxTokens,
 		System:    "You are a Tetris AI. Output ONLY valid JSON: {\"option\":N}. No text, no explanation, no markdown.",
 		Messages: []anthropicMessage{
 			{Role: "user", Content: prompt},
@@ -96,9 +98,12 @@ func (l *LLMAI) ChooseMove(ctx context.Context, board domain.Board, pieceType do
 		OutputConfig: anthropicOutputConfig{Format: choiceFormat},
 	}
 
-	if l.minimalThinking {
-		reqBody.Thinking = &anthropicThinking{Type: "between_tools"}
-		reqBody.OutputConfig.Effort = "low"
+	timeout := llmTimeout
+	if l.thinking {
+		reqBody.MaxTokens = llmThinkingTokens
+		timeout = llmThinkingTimeout
+	} else {
+		reqBody.Thinking = &anthropicThinking{Type: "disabled"}
 	}
 
 	body, err := json.Marshal(reqBody)
@@ -106,7 +111,7 @@ func (l *LLMAI) ChooseMove(ctx context.Context, board domain.Board, pieceType do
 		return ports.Placement{}, fmt.Errorf("llm: marshal request: %w", err)
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, llmTimeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, "POST", "https://api.anthropic.com/v1/messages", bytes.NewReader(body))
@@ -132,11 +137,13 @@ func (l *LLMAI) ChooseMove(ctx context.Context, board domain.Board, pieceType do
 		return ports.Placement{}, fmt.Errorf("llm: decode response: %w", err)
 	}
 
-	if len(apiResp.Content) == 0 {
-		return ports.Placement{}, fmt.Errorf("llm: empty response")
+	// A thinking block, when present, comes before the text block.
+	var text string
+	for _, block := range apiResp.Content {
+		text += block.Text
 	}
 
-	return l.parseResponse(apiResp.Content[0].Text, options)
+	return l.parseResponse(text, options)
 }
 
 // distinctOutcomes drops placements that leave the same board as an earlier

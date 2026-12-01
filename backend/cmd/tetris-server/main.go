@@ -33,7 +33,7 @@ func main() {
 
 	var aiPlayer *ai.HybridAI
 	if cfg.AnthropicKey != "" {
-		log.Info().Msg("using Haiku and Sonnet LLM opponents plus a heuristic opponent")
+		log.Info().Msg("using two Haiku LLM opponents (with and without thinking) plus a heuristic opponent")
 		aiPlayer = ai.NewHybridAI(cfg.AnthropicKey, discordNotifier, log)
 	} else {
 		log.Info().Msg("no ANTHROPIC_API_KEY set, using heuristic-only AI")

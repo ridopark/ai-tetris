@@ -34,12 +34,12 @@ func NewHybridAI(apiKey string, discordNotifier ports.Notifier, log zerolog.Logg
 	}
 	for _, m := range []struct {
 		id, name, model string
-		minimalThinking bool
+		thinking        bool
 	}{
-		{"haiku", "Claude Haiku", "claude-haiku-4-5-20251001", false},
-		{"sonnet", "Claude Sonnet", "claude-sonnet-5-5", true},
+		{"haiku", "Claude Haiku", "claude-haiku-5-5", false},
+		{"haiku-thinking", "Claude Haiku (thinking)", "claude-haiku-5-5", true},
 	} {
-		model := &llmModel{id: m.id, name: m.name, llm: NewLLMAI(apiKey, m.model, m.minimalThinking, log)}
+		model := &llmModel{id: m.id, name: m.name, llm: NewLLMAI(apiKey, m.model, m.thinking, log)}
 		model.healthy.Store(true)
 		h.models = append(h.models, model)
 	}
