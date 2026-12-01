@@ -66,18 +66,11 @@ function ControlButton({
 }) {
   return (
     <button
-      onTouchStart={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        onPress();
-      }}
-      onClick={(e) => {
-        // Only fires on desktop (touchStart preventDefault suppresses click on mobile)
-        e.preventDefault();
-        onPress();
-      }}
+      // One handler for touch and mouse. React's touchstart listeners are
+      // passive, so preventDefault there cannot stop the follow-up click.
+      onPointerDown={onPress}
       className={`
-        flex items-center justify-center rounded-lg font-bold select-none
+        flex items-center justify-center rounded-lg font-bold select-none touch-manipulation
         active:scale-95 transition-transform
         ${accent
           ? "bg-indigo-600 text-white active:bg-indigo-500"
