@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,7 +17,7 @@ type GameSession struct {
 	game       *domain.Game
 	cancel     context.CancelFunc
 	humanCh    chan domain.Action
-	ai         ports.AIPlayer
+	opponents  []ports.Opponent
 	difficulty int
 	mu         sync.RWMutex
 }
@@ -68,11 +69,16 @@ func (s *GameService) CreateGame(difficulty int) string {
 		difficulty = 10
 	}
 	id := uuid.New().String()[:8]
-	game := domain.NewGame(id)
+	opponents := s.aiFactory.Opponents(difficulty)
+	opponentIDs := make([]string, len(opponents))
+	for i, o := range opponents {
+		opponentIDs[i] = o.ID
+	}
+	game := domain.NewGame(id, opponentIDs)
 	session := &GameSession{
 		game:       game,
 		humanCh:    make(chan domain.Action, 32),
-		ai:         s.aiFactory.ForDifficulty(difficulty),
+		opponents:  opponents,
 		difficulty: difficulty,
 	}
 	s.mu.Lock()
@@ -101,7 +107,9 @@ func (s *GameService) StartGame(gameID string) error {
 	session.cancel = cancel
 
 	go s.runHumanLoop(ctx, session)
-	go s.runAILoop(ctx, session)
+	for _, opponent := range session.opponents {
+		go s.runAILoop(ctx, session, opponent)
+	}
 
 	s.publishSnapshot(session)
 	s.log.Info().Str("gameId", gameID).Msg("game started")
@@ -142,8 +150,8 @@ func (s *GameService) GetState(gameID string) (*domain.GameTickPayload, error) {
 func (s *GameService) runHumanLoop(ctx context.Context, session *GameSession) {
 	for {
 		session.mu.RLock()
-		level := session.game.Human.Level
-		alive := session.game.Human.Alive
+		level := session.game.Human().Level
+		alive := session.game.Human().Alive
 		state := session.game.State
 		session.mu.RUnlock()
 
@@ -161,7 +169,7 @@ func (s *GameService) runHumanLoop(ctx context.Context, session *GameSession) {
 		case action := <-session.humanCh:
 			timer.Stop()
 			session.mu.Lock()
-			linesCleared, _ := session.game.ProcessMove("human", action)
+			linesCleared, _ := session.game.ProcessMove(domain.HumanID, action)
 			if linesCleared > 0 {
 				garbage := domain.GarbageLines(linesCleared)
 				if garbage > 0 {
@@ -172,29 +180,30 @@ func (s *GameService) runHumanLoop(ctx context.Context, session *GameSession) {
 			s.publishSnapshot(session)
 		case <-timer.C:
 			session.mu.Lock()
-			session.game.Tick("human")
+			session.game.Tick(domain.HumanID)
 			session.mu.Unlock()
 			s.publishSnapshot(session)
 		}
 	}
 }
 
-func (s *GameService) isAIActive(session *GameSession) bool {
+func (s *GameService) isAIActive(session *GameSession, bot *domain.Player) bool {
 	session.mu.RLock()
 	defer session.mu.RUnlock()
-	return session.game.AI.Alive && session.game.State == domain.GamePlaying
+	return bot.Alive && session.game.State == domain.GamePlaying
 }
 
-func (s *GameService) runAILoop(ctx context.Context, session *GameSession) {
+func (s *GameService) runAILoop(ctx context.Context, session *GameSession, opponent ports.Opponent) {
+	bot := session.game.Player(opponent.ID)
 	for {
-		if !s.isAIActive(session) {
+		if !s.isAIActive(session, bot) {
 			return
 		}
 
 		session.mu.RLock()
-		current := session.game.AI.Current
-		board := session.game.AI.Board.Clone()
-		level := session.game.AI.Level
+		current := bot.Current
+		board := bot.Board.Clone()
+		level := bot.Level
 		session.mu.RUnlock()
 
 		if current == nil {
@@ -205,12 +214,12 @@ func (s *GameService) runAILoop(ctx context.Context, session *GameSession) {
 		tickInterval := domain.TickInterval(level)
 
 		// AI decides where to place the piece
-		placement, err := session.ai.ChooseMove(ctx, board, current.Type)
+		placement, err := opponent.Player.ChooseMove(ctx, board, current.Type)
 		if err != nil {
-			s.log.Warn().Err(err).Msg("AI move failed, using gravity only")
+			s.log.Warn().Err(err).Str("player", opponent.ID).Msg("AI move failed, using gravity only")
 			time.Sleep(tickInterval)
 			session.mu.Lock()
-			session.game.Tick("ai")
+			session.game.Tick(opponent.ID)
 			session.mu.Unlock()
 			s.publishSnapshot(session)
 			continue
@@ -224,17 +233,16 @@ func (s *GameService) runAILoop(ctx context.Context, session *GameSession) {
 		}
 
 		// Step 1: Rotate to target (one rotation at a time with delay)
-		for s.isAIActive(session) {
+		for s.isAIActive(session, bot) {
 			session.mu.RLock()
-			ai := session.game.AI
-			if ai.Current == nil || ai.Current.Rotation == placement.Rotation {
+			if bot.Current == nil || bot.Current.Rotation == placement.Rotation {
 				session.mu.RUnlock()
 				break
 			}
 			session.mu.RUnlock()
 
 			session.mu.Lock()
-			session.game.ProcessMove("ai", domain.ActionRotateCW)
+			session.game.ProcessMove(opponent.ID, domain.ActionRotateCW)
 			session.mu.Unlock()
 			s.publishSnapshot(session)
 
@@ -246,21 +254,20 @@ func (s *GameService) runAILoop(ctx context.Context, session *GameSession) {
 		}
 
 		// Step 2: Move to target X (one column at a time with delay)
-		for s.isAIActive(session) {
+		for s.isAIActive(session, bot) {
 			session.mu.RLock()
-			ai := session.game.AI
-			if ai.Current == nil || ai.Current.X == placement.X {
+			if bot.Current == nil || bot.Current.X == placement.X {
 				session.mu.RUnlock()
 				break
 			}
 			dir := domain.ActionRight
-			if ai.Current.X > placement.X {
+			if bot.Current.X > placement.X {
 				dir = domain.ActionLeft
 			}
 			session.mu.RUnlock()
 
 			session.mu.Lock()
-			session.game.ProcessMove("ai", dir)
+			session.game.ProcessMove(opponent.ID, dir)
 			session.mu.Unlock()
 			s.publishSnapshot(session)
 
@@ -274,28 +281,27 @@ func (s *GameService) runAILoop(ctx context.Context, session *GameSession) {
 		// Step 3: Let gravity drop the piece naturally via soft drops
 		// Track pieces placed to detect when the current piece locks
 		session.mu.RLock()
-		piecesBeforeDrop := session.game.AI.PiecesPlaced
+		piecesBeforeDrop := bot.PiecesPlaced
 		session.mu.RUnlock()
 
-		for s.isAIActive(session) {
+		for s.isAIActive(session, bot) {
 			session.mu.RLock()
-			ai := session.game.AI
-			if ai.PiecesPlaced > piecesBeforeDrop || ai.Current == nil {
+			if bot.PiecesPlaced > piecesBeforeDrop || bot.Current == nil {
 				session.mu.RUnlock()
 				break
 			}
 			prevY := -1
-			if ai.Current != nil {
-				prevY = ai.Current.Y
+			if bot.Current != nil {
+				prevY = bot.Current.Y
 			}
 			session.mu.RUnlock()
 
 			// Try soft drop
 			session.mu.Lock()
-			session.game.ProcessMove("ai", domain.ActionSoftDrop)
+			session.game.ProcessMove(opponent.ID, domain.ActionSoftDrop)
 			newY := -1
-			if session.game.AI.Current != nil {
-				newY = session.game.AI.Current.Y
+			if bot.Current != nil {
+				newY = bot.Current.Y
 			}
 			session.mu.Unlock()
 			s.publishSnapshot(session)
@@ -303,7 +309,7 @@ func (s *GameService) runAILoop(ctx context.Context, session *GameSession) {
 			// If soft drop didn't move the piece, it's at the bottom -- use Tick to lock it
 			if prevY == newY {
 				session.mu.Lock()
-				session.game.Tick("ai")
+				session.game.Tick(opponent.ID)
 				session.mu.Unlock()
 				s.publishSnapshot(session)
 				break
@@ -332,7 +338,6 @@ func (s *GameService) runAILoop(ctx context.Context, session *GameSession) {
 func (s *GameService) publishSnapshot(session *GameSession) {
 	session.mu.RLock()
 	snap := session.game.Snapshot()
-	snap.AIMode = s.aiFactory.AIMode()
 	snap.Difficulty = session.difficulty
 	state := session.game.State
 	session.mu.RUnlock()
@@ -349,14 +354,18 @@ func (s *GameService) publishSnapshot(session *GameSession) {
 				winner = "Draw"
 			}
 			color := 0xf39c12
-			if winner == "human" {
+			if winner == domain.HumanID {
 				color = 0x2ecc71
-			} else if winner == "ai" {
+			} else if snap.Winner != "" {
 				color = 0xe74c3c
 			}
+			scores := make([]string, len(snap.Players))
+			for i, p := range snap.Players {
+				scores[i] = fmt.Sprintf("%s: %d pts, %d lines", p.ID, p.Score, p.LinesCleared)
+			}
 			s.notifier.Send(context.Background(), "game-over-"+session.game.ID,
-				fmt.Sprintf("🏆 **Game Over** — %s wins!\nHuman: %d pts, %d lines | AI: %d pts, %d lines\nDifficulty: %d/10",
-					winner, snap.Human.Score, snap.Human.LinesCleared, snap.AI.Score, snap.AI.LinesCleared, session.difficulty),
+				fmt.Sprintf("🏆 **Game Over** — %s wins!\n%s\nDifficulty: %d/10",
+					winner, strings.Join(scores, " | "), session.difficulty),
 				color)
 		}
 	}

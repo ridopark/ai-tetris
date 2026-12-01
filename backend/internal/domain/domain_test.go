@@ -233,17 +233,17 @@ func TestPlayerLockAndClear(t *testing.T) {
 }
 
 func TestGameStartAndMove(t *testing.T) {
-	g := NewGame("test")
+	g := NewGame("test", []string{"ai"})
 	if err := g.Start(); err != nil {
 		t.Fatalf("Start failed: %v", err)
 	}
 	if g.State != GamePlaying {
 		t.Error("game should be in playing state")
 	}
-	if g.Human.Current == nil {
+	if g.Human().Current == nil {
 		t.Error("human should have a current piece")
 	}
-	if g.AI.Current == nil {
+	if g.Player("ai").Current == nil {
 		t.Error("AI should have a current piece")
 	}
 
@@ -255,17 +255,17 @@ func TestGameStartAndMove(t *testing.T) {
 }
 
 func TestGameTick(t *testing.T) {
-	g := NewGame("test")
+	g := NewGame("test", []string{"ai"})
 	g.Start()
-	origY := g.Human.Current.Y
+	origY := g.Human().Current.Y
 	g.Tick("human")
-	if g.Human.Current != nil && g.Human.Current.Y != origY+1 {
+	if g.Human().Current != nil && g.Human().Current.Y != origY+1 {
 		t.Error("piece should have moved down by 1 after tick")
 	}
 }
 
 func TestGameSnapshot(t *testing.T) {
-	g := NewGame("test")
+	g := NewGame("test", []string{"ai"})
 	g.Start()
 	snap := g.Snapshot()
 	if snap.GameID != "test" {
@@ -274,7 +274,63 @@ func TestGameSnapshot(t *testing.T) {
 	if snap.State != "playing" {
 		t.Errorf("snapshot state: got %q, want %q", snap.State, "playing")
 	}
-	if !snap.Human.Alive || !snap.AI.Alive {
+	if len(snap.Players) != 2 || snap.Players[0].ID != HumanID || snap.Players[1].ID != "ai" {
+		t.Fatalf("snapshot players: got %+v, want human then ai", snap.Players)
+	}
+	if !snap.Players[0].Alive || !snap.Players[1].Alive {
 		t.Error("both players should be alive")
+	}
+}
+
+func TestSendGarbageHitsOneLivingOpponent(t *testing.T) {
+	g := NewGame("test", []string{"a", "b", "c"})
+	g.Start()
+	g.Player("b").Alive = false
+
+	g.SendGarbage(HumanID, 2)
+
+	hit := 0
+	for _, p := range g.Players {
+		if p.Board.Cells[BoardHeight-1] == [BoardWidth]int{} {
+			continue
+		}
+		hit++
+		if p.ID == HumanID || p.ID == "b" {
+			t.Errorf("garbage landed on %q, want a living opponent", p.ID)
+		}
+	}
+	if hit != 1 {
+		t.Errorf("garbage landed on %d boards, want 1", hit)
+	}
+}
+
+func TestGameOver(t *testing.T) {
+	tests := []struct {
+		name       string
+		dead       []string
+		scores     map[string]int
+		wantState  GameState
+		wantWinner string
+	}{
+		{"one bot out, human still has opponents", []string{"a"}, nil, GamePlaying, ""},
+		{"human is last standing", []string{"a", "b"}, nil, GameOver, HumanID},
+		{"human out, best surviving bot wins", []string{HumanID}, map[string]int{"a": 10, "b": 30}, GameOver, "b"},
+		{"everyone out is a draw", []string{HumanID, "a", "b"}, nil, GameOver, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGame("test", []string{"a", "b"})
+			g.Start()
+			for id, score := range tt.scores {
+				g.Player(id).Score = score
+			}
+			for _, id := range tt.dead {
+				g.Player(id).Alive = false
+			}
+			g.checkGameOver()
+			if g.State != tt.wantState || g.Winner != tt.wantWinner {
+				t.Errorf("got state %s winner %q, want state %s winner %q", g.State, g.Winner, tt.wantState, tt.wantWinner)
+			}
+		})
 	}
 }

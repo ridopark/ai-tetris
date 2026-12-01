@@ -4,112 +4,98 @@ import (
 	"context"
 	"fmt"
 	"sync/atomic"
-	"time"
 
 	"github.com/ridopark/ai-tetris/backend/internal/domain"
 	"github.com/ridopark/ai-tetris/backend/internal/ports"
 	"github.com/rs/zerolog"
 )
 
-// HybridAI tries the LLM first, falls back to heuristic on failure or high speed.
+// llmModel is one LLM opponent. healthy outlives individual games so
+// failure/recovery notifications fire once per transition.
+type llmModel struct {
+	id      string
+	name    string
+	llm     *LLMAI
+	healthy atomic.Bool
+}
+
+// HybridAI builds the opponent roster: one player per LLM model (when an API
+// key is configured) plus a pure heuristic player.
 type HybridAI struct {
-	llm            *LLMAI
-	log            zerolog.Logger
-	speedThreshold time.Duration
-	apiKey         string
-	notifier       ports.Notifier
-	llmHealthy     atomic.Bool // tracks LLM state for transition notifications
+	models   []*llmModel
+	log      zerolog.Logger
+	notifier ports.Notifier
 }
 
 func NewHybridAI(apiKey string, discordNotifier ports.Notifier, log zerolog.Logger) *HybridAI {
 	h := &HybridAI{
-		llm:            NewLLMAI(apiKey, log),
-		apiKey:         apiKey,
-		log:            log.With().Str("component", "hybrid-ai").Logger(),
-		speedThreshold: 300 * time.Millisecond,
-		notifier:       discordNotifier,
+		log:      log.With().Str("component", "hybrid-ai").Logger(),
+		notifier: discordNotifier,
 	}
-	h.llmHealthy.Store(true)
+	for _, m := range []struct {
+		id, name, model string
+		minimalThinking bool
+	}{
+		{"haiku", "Claude Haiku", "claude-haiku-4-5-20251001", false},
+		{"sonnet", "Claude Sonnet", "claude-sonnet-5-5", true},
+	} {
+		model := &llmModel{id: m.id, name: m.name, llm: NewLLMAI(apiKey, m.model, m.minimalThinking, log)}
+		model.healthy.Store(true)
+		h.models = append(h.models, model)
+	}
 	return h
 }
 
-// NewHeuristicOnly creates a HybridAI that only uses heuristics (no API key needed).
+// NewHeuristicOnly creates a HybridAI with no LLM opponents (no API key needed).
 func NewHeuristicOnly(discordNotifier ports.Notifier, log zerolog.Logger) *HybridAI {
 	return &HybridAI{
-		llm:            nil,
-		log:            log.With().Str("component", "heuristic-ai").Logger(),
-		speedThreshold: 0,
-		notifier:       discordNotifier,
+		log:      log.With().Str("component", "heuristic-ai").Logger(),
+		notifier: discordNotifier,
 	}
 }
 
-// HasLLM returns true if the LLM is configured.
-func (h *HybridAI) HasLLM() bool {
-	return h.llm != nil
-}
-
-// AIMode returns "haiku" if LLM is configured, "heuristic" otherwise.
-func (h *HybridAI) AIMode() string {
-	if h.llm != nil {
-		return "haiku"
+func (h *HybridAI) Opponents(difficulty int) []ports.Opponent {
+	opponents := make([]ports.Opponent, 0, len(h.models)+1)
+	for _, m := range h.models {
+		opponents = append(opponents, ports.Opponent{
+			ID:     m.id,
+			Player: &llmPlayer{hybrid: h, model: m, fallback: NewHeuristicAI(DefaultWeights(), difficulty)},
+		})
 	}
-	return "heuristic"
+	return append(opponents, ports.Opponent{
+		ID:     "heuristic",
+		Player: NewHeuristicAI(DefaultWeights(), difficulty),
+	})
 }
 
-// ForDifficulty creates a difficulty-specific AIPlayer from this HybridAI.
-func (h *HybridAI) ForDifficulty(difficulty int) ports.AIPlayer {
-	// Only use LLM at difficulty 10 -- heuristic is stronger at lower levels.
-	// 0 means disabled.
-	llmEveryN := 0
-	if difficulty >= 10 && h.llm != nil {
-		llmEveryN = 4
-	}
-	return &difficultyAI{
-		hybrid:     h,
-		heuristic:  NewHeuristicAI(DefaultWeights(), difficulty),
-		difficulty: difficulty,
-		llmEveryN:  llmEveryN,
-	}
+// llmPlayer asks its model for every move and uses the heuristic for any move the model fails.
+type llmPlayer struct {
+	hybrid   *HybridAI
+	model    *llmModel
+	fallback *HeuristicAI
 }
 
-type difficultyAI struct {
-	hybrid     *HybridAI
-	heuristic  *HeuristicAI
-	difficulty int
-	moveCount  int
-	llmEveryN  int // Use LLM every Nth move, heuristic for the rest
-}
-
-func (d *difficultyAI) ChooseMove(ctx context.Context, board domain.Board, piece domain.PieceType) (ports.Placement, error) {
-	d.moveCount++
-
-	// Only call LLM every Nth move. 0 means disabled.
-	useLLM := d.llmEveryN > 0 && d.hybrid.llm != nil && (d.moveCount%d.llmEveryN == 0)
-
-	if useLLM {
-		placement, err := d.hybrid.llm.ChooseMove(ctx, board, piece)
-		if err == nil {
-			// LLM recovered -- notify if it was previously failing
-			if !d.hybrid.llmHealthy.Load() {
-				d.hybrid.llmHealthy.Store(true)
-				if d.hybrid.notifier != nil {
-					d.hybrid.notifier.Send(ctx, "llm-recovery",
-						"✅ **Claude Haiku is back online**\nAI brain switched from heuristic to LLM mode.",
-						0x2ecc71)
-				}
-			}
-			return placement, nil
+func (p *llmPlayer) ChooseMove(ctx context.Context, board domain.Board, piece domain.PieceType) (ports.Placement, error) {
+	placement, err := p.model.llm.ChooseMove(ctx, board, piece)
+	if err == nil {
+		if p.model.healthy.CompareAndSwap(false, true) && p.hybrid.notifier != nil {
+			p.hybrid.notifier.Send(ctx, "llm-recovery-"+p.model.id,
+				fmt.Sprintf("✅ **%s is back online**\nAI brain switched from heuristic to LLM mode.", p.model.name),
+				0x2ecc71)
 		}
-		// LLM failed -- notify once on state transition
-		if d.hybrid.llmHealthy.Load() {
-			d.hybrid.llmHealthy.Store(false)
-			d.hybrid.log.Warn().Err(err).Msg("LLM failed, switching to heuristic fallback")
-			if d.hybrid.notifier != nil {
-				d.hybrid.notifier.Send(ctx, "llm-failure",
-					fmt.Sprintf("🤖 **Claude Haiku AI is down**\nFalling back to heuristic mode.\nError: `%s`", err.Error()),
-					0xe74c3c)
-			}
+		return placement, nil
+	}
+	// The game ended mid-call; that says nothing about the model's health.
+	if ctx.Err() != nil {
+		return ports.Placement{}, ctx.Err()
+	}
+	if p.model.healthy.CompareAndSwap(true, false) {
+		p.hybrid.log.Warn().Err(err).Str("model", p.model.id).Msg("LLM failed, switching to heuristic fallback")
+		if p.hybrid.notifier != nil {
+			p.hybrid.notifier.Send(ctx, "llm-failure-"+p.model.id,
+				fmt.Sprintf("🤖 **%s AI is down**\nFalling back to heuristic mode.\nError: `%s`", p.model.name, err.Error()),
+				0xe74c3c)
 		}
 	}
-	return d.heuristic.ChooseMove(ctx, board, piece)
+	return p.fallback.ChooseMove(ctx, board, piece)
 }

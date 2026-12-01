@@ -2,8 +2,11 @@ package domain
 
 import (
 	"fmt"
+	"math/rand"
 	"time"
 )
+
+const HumanID = "human"
 
 type GameState int
 
@@ -20,21 +23,38 @@ func (s GameState) String() string {
 // Game is the aggregate root for a Tetris match.
 type Game struct {
 	ID        string
-	Human     *Player
-	AI        *Player
+	Players   []*Player // Players[0] is the human; the rest are AI opponents
 	State     GameState
-	Winner    string // "human", "ai", or ""
+	Winner    string // winning player ID, or "" for a draw
 	StartedAt time.Time
 }
 
-// NewGame creates a new game with both players initialized.
-func NewGame(id string) *Game {
-	return &Game{
-		ID:    id,
-		Human: NewPlayer("human", false),
-		AI:    NewPlayer("ai", true),
-		State: GameWaiting,
+// NewGame creates a new game with the human and one AI player per opponent ID.
+func NewGame(id string, opponentIDs []string) *Game {
+	players := make([]*Player, 0, len(opponentIDs)+1)
+	players = append(players, NewPlayer(HumanID, false))
+	for _, opponentID := range opponentIDs {
+		players = append(players, NewPlayer(opponentID, true))
 	}
+	return &Game{
+		ID:      id,
+		Players: players,
+		State:   GameWaiting,
+	}
+}
+
+func (g *Game) Human() *Player {
+	return g.Players[0]
+}
+
+// Player returns the player with the given ID, or nil.
+func (g *Game) Player(id string) *Player {
+	for _, p := range g.Players {
+		if p.ID == id {
+			return p
+		}
+	}
+	return nil
 }
 
 // Start transitions the game to playing and spawns initial pieces.
@@ -44,8 +64,9 @@ func (g *Game) Start() error {
 	}
 	g.State = GamePlaying
 	g.StartedAt = time.Now()
-	g.Human.SpawnNext()
-	g.AI.SpawnNext()
+	for _, p := range g.Players {
+		p.SpawnNext()
+	}
 	return nil
 }
 
@@ -55,7 +76,7 @@ func (g *Game) ProcessMove(playerID string, action Action) (linesCleared int, er
 		return 0, fmt.Errorf("game: not in playing state")
 	}
 
-	player := g.playerByID(playerID)
+	player := g.Player(playerID)
 	if player == nil {
 		return 0, fmt.Errorf("game: unknown player %q", playerID)
 	}
@@ -90,7 +111,7 @@ func (g *Game) Tick(playerID string) (int, error) {
 	if g.State != GamePlaying {
 		return 0, fmt.Errorf("game: not in playing state")
 	}
-	player := g.playerByID(playerID)
+	player := g.Player(playerID)
 	if player == nil || !player.Alive || player.Current == nil {
 		return 0, nil
 	}
@@ -104,13 +125,13 @@ func (g *Game) Tick(playerID string) (int, error) {
 	return g.lockPiece(player), nil
 }
 
-// SendGarbage sends garbage lines from one player to the other.
+// SendGarbage sends garbage lines from one player to a random living opponent.
 func (g *Game) SendGarbage(fromID string, lines int) {
 	if lines <= 0 {
 		return
 	}
-	target := g.opponent(fromID)
-	if target == nil || !target.Alive {
+	target := g.randomOpponent(fromID)
+	if target == nil {
 		return
 	}
 	target.Board.AddGarbageLines(lines)
@@ -120,52 +141,58 @@ func (g *Game) SendGarbage(fromID string, lines int) {
 	}
 }
 
-// CheckGameOver checks if the game should end and sets the winner.
+// checkGameOver ends the game once the human is out or is the last player standing.
+// The winner is the highest-scoring survivor.
 func (g *Game) checkGameOver() {
 	if g.State != GamePlaying {
 		return
 	}
-	if !g.Human.Alive && !g.AI.Alive {
-		g.State = GameOver
-		g.Winner = "" // draw
-	} else if !g.Human.Alive {
-		g.State = GameOver
-		g.Winner = "ai"
-	} else if !g.AI.Alive {
-		g.State = GameOver
-		g.Winner = "human"
+	var best *Player
+	alive := 0
+	for _, p := range g.Players {
+		if !p.Alive {
+			continue
+		}
+		alive++
+		if best == nil || p.Score > best.Score {
+			best = p
+		}
+	}
+	if g.Human().Alive && alive > 1 {
+		return
+	}
+	g.State = GameOver
+	g.Winner = ""
+	if best != nil {
+		g.Winner = best.ID
 	}
 }
 
 // Snapshot returns the full game state for SSE streaming.
 func (g *Game) Snapshot() GameTickPayload {
+	players := make([]PlayerSnapshot, len(g.Players))
+	for i, p := range g.Players {
+		players[i] = SnapshotPlayer(p)
+	}
 	return GameTickPayload{
-		GameID: g.ID,
-		Human:  SnapshotPlayer(g.Human),
-		AI:     SnapshotPlayer(g.AI),
-		State:  g.State.String(),
-		Winner: g.Winner,
+		GameID:  g.ID,
+		Players: players,
+		State:   g.State.String(),
+		Winner:  g.Winner,
 	}
 }
 
-func (g *Game) playerByID(id string) *Player {
-	switch id {
-	case "human":
-		return g.Human
-	case "ai":
-		return g.AI
+func (g *Game) randomOpponent(id string) *Player {
+	var candidates []*Player
+	for _, p := range g.Players {
+		if p.ID != id && p.Alive {
+			candidates = append(candidates, p)
+		}
 	}
-	return nil
-}
-
-func (g *Game) opponent(id string) *Player {
-	switch id {
-	case "human":
-		return g.AI
-	case "ai":
-		return g.Human
+	if len(candidates) == 0 {
+		return nil
 	}
-	return nil
+	return candidates[rand.Intn(len(candidates))]
 }
 
 func (g *Game) tryMove(p *Player, dx, dy int) bool {

@@ -7,6 +7,7 @@ export interface PieceState {
 }
 
 export interface PlayerSnapshot {
+  id: string;
   board: number[][];
   current: PieceState | null;
   ghostY: number;
@@ -21,11 +22,10 @@ export interface PlayerSnapshot {
 
 export interface GameTickPayload {
   gameId: string;
-  human: PlayerSnapshot;
-  ai: PlayerSnapshot;
+  /** Human first, then the AI opponents. */
+  players: PlayerSnapshot[];
   state: "waiting" | "playing" | "over";
   winner?: string;
-  aiMode: "haiku" | "heuristic";
   difficulty: number;
 }
 

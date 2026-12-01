@@ -21,28 +21,27 @@ type Event struct {
 	Payload    interface{} `json:"payload"`
 }
 
-// GameTickPayload is the primary SSE payload -- full snapshot of both boards.
+// GameTickPayload is the primary SSE payload -- full snapshot of every board, human first.
 type GameTickPayload struct {
-	GameID     string         `json:"gameId"`
-	Human      PlayerSnapshot `json:"human"`
-	AI         PlayerSnapshot `json:"ai"`
-	State      string         `json:"state"`
-	Winner     string         `json:"winner,omitempty"`
-	AIMode     string         `json:"aiMode"`
-	Difficulty int            `json:"difficulty"`
+	GameID     string           `json:"gameId"`
+	Players    []PlayerSnapshot `json:"players"`
+	State      string           `json:"state"`
+	Winner     string           `json:"winner,omitempty"`
+	Difficulty int              `json:"difficulty"`
 }
 
 type PlayerSnapshot struct {
+	ID           string                       `json:"id"`
 	Board        [BoardHeight][BoardWidth]int `json:"board"`
-	Current      *PieceState                 `json:"current,omitempty"`
-	GhostY       int                         `json:"ghostY"`
-	NextQueue    []int                       `json:"nextQueue"`
-	Hold         *int                        `json:"hold,omitempty"`
-	Score        int                         `json:"score"`
-	Level        int                         `json:"level"`
-	LinesCleared int                         `json:"linesCleared"`
-	PiecesPlaced int                         `json:"piecesPlaced"`
-	Alive        bool                        `json:"alive"`
+	Current      *PieceState                  `json:"current,omitempty"`
+	GhostY       int                          `json:"ghostY"`
+	NextQueue    []int                        `json:"nextQueue"`
+	Hold         *int                         `json:"hold,omitempty"`
+	Score        int                          `json:"score"`
+	Level        int                          `json:"level"`
+	LinesCleared int                          `json:"linesCleared"`
+	PiecesPlaced int                          `json:"piecesPlaced"`
+	Alive        bool                         `json:"alive"`
 }
 
 type PieceState struct {
@@ -60,6 +59,7 @@ func SnapshotPlayer(p *Player) PlayerSnapshot {
 		nextQueue[i] = int(t)
 	}
 	snap := PlayerSnapshot{
+		ID:           p.ID,
 		Board:        p.Board.Cells,
 		NextQueue:    nextQueue,
 		Score:        p.Score,

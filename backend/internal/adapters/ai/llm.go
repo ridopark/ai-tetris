@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,19 +17,27 @@ import (
 
 const llmTimeout = 3 * time.Second
 
-// LLMAI uses Claude Haiku to decide piece placement.
+// choiceFormat constrains the reply to the bare choice; without it the
+// models tend to reason in prose until max_tokens.
+var choiceFormat = json.RawMessage(`{"type":"json_schema","schema":{"type":"object","properties":{"option":{"type":"integer"}},"required":["option"],"additionalProperties":false}}`)
+
+// LLMAI uses a Claude model to decide piece placement.
 type LLMAI struct {
-	apiKey     string
-	model      string
-	httpClient *http.Client
-	log        zerolog.Logger
+	apiKey          string
+	model           string
+	minimalThinking bool
+	httpClient      *http.Client
+	log             zerolog.Logger
 }
 
-func NewLLMAI(apiKey string, log zerolog.Logger) *LLMAI {
-	model := "claude-haiku-4-5-20251001"
+// minimalThinking is for models that think by default and reject disabled
+// thinking (Claude Sonnet 5.5): it limits thinking to between tool calls and
+// lowers effort so a move fits in llmTimeout. Older models reject both fields.
+func NewLLMAI(apiKey, model string, minimalThinking bool, log zerolog.Logger) *LLMAI {
 	return &LLMAI{
-		apiKey: apiKey,
-		model:  model,
+		apiKey:          apiKey,
+		model:           model,
+		minimalThinking: minimalThinking,
 		httpClient: &http.Client{
 			Timeout: llmTimeout,
 		},
@@ -41,6 +50,18 @@ type anthropicRequest struct {
 	MaxTokens int                `json:"max_tokens"`
 	System    string             `json:"system,omitempty"`
 	Messages  []anthropicMessage `json:"messages"`
+
+	Thinking     *anthropicThinking    `json:"thinking,omitempty"`
+	OutputConfig anthropicOutputConfig `json:"output_config"`
+}
+
+type anthropicThinking struct {
+	Type string `json:"type"`
+}
+
+type anthropicOutputConfig struct {
+	Effort string          `json:"effort,omitempty"`
+	Format json.RawMessage `json:"format"`
 }
 
 type anthropicMessage struct {
@@ -54,21 +75,30 @@ type anthropicResponse struct {
 	} `json:"content"`
 }
 
-type llmPlacement struct {
-	Rotation int `json:"rotation"`
-	X        int `json:"x"`
+type llmChoice struct {
+	Option int `json:"option"`
 }
 
 func (l *LLMAI) ChooseMove(ctx context.Context, board domain.Board, pieceType domain.PieceType) (ports.Placement, error) {
-	prompt := l.buildPrompt(board, pieceType)
+	options := distinctOutcomes(board, pieceType)
+	if len(options) == 0 {
+		return ports.Placement{}, nil
+	}
+	prompt := l.buildPrompt(board, pieceType, options)
 
 	reqBody := anthropicRequest{
 		Model:     l.model,
 		MaxTokens: 30,
-		System:    "You are a Tetris AI. Output ONLY valid JSON: {\"rotation\":N,\"x\":N}. No text, no explanation, no markdown.",
+		System:    "You are a Tetris AI. Output ONLY valid JSON: {\"option\":N}. No text, no explanation, no markdown.",
 		Messages: []anthropicMessage{
 			{Role: "user", Content: prompt},
 		},
+		OutputConfig: anthropicOutputConfig{Format: choiceFormat},
+	}
+
+	if l.minimalThinking {
+		reqBody.Thinking = &anthropicThinking{Type: "between_tools"}
+		reqBody.OutputConfig.Effort = "low"
 	}
 
 	body, err := json.Marshal(reqBody)
@@ -106,16 +136,52 @@ func (l *LLMAI) ChooseMove(ctx context.Context, board domain.Board, pieceType do
 		return ports.Placement{}, fmt.Errorf("llm: empty response")
 	}
 
-	return l.parseResponse(apiResp.Content[0].Text, board, pieceType)
+	return l.parseResponse(apiResp.Content[0].Text, options)
 }
 
-func (l *LLMAI) buildPrompt(board domain.Board, pieceType domain.PieceType) string {
+// distinctOutcomes drops placements that leave the same board as an earlier
+// one (symmetric rotations), so the model is not shown duplicate options.
+func distinctOutcomes(board domain.Board, pieceType domain.PieceType) []outcome {
+	all := outcomes(board, pieceType)
+	seen := make(map[domain.Board]bool, len(all))
+	distinct := all[:0]
+	for _, o := range all {
+		if seen[o.board] {
+			continue
+		}
+		seen[o.board] = true
+		distinct = append(distinct, o)
+	}
+	return distinct
+}
+
+// minVisibleRows keeps some empty space above a low stack so the model sees the floor in context.
+const minVisibleRows = 6
+
+func columnHeights(board *domain.Board) (heights []string, maxHeight int) {
+	heights = make([]string, domain.BoardWidth)
+	for col := 0; col < domain.BoardWidth; col++ {
+		h := board.ColumnHeight(col)
+		heights[col] = strconv.Itoa(h)
+		maxHeight = max(maxHeight, h)
+	}
+	return heights, maxHeight
+}
+
+func (l *LLMAI) buildPrompt(board domain.Board, pieceType domain.PieceType, options []outcome) string {
 	var sb strings.Builder
 
-	// Only show the bottom 8 rows to save tokens (top rows are usually empty)
-	sb.WriteString("Tetris board (bottom 8 rows, '.'=empty '#'=filled):\n")
-	startRow := domain.BoardHeight - 8
-	for row := startRow; row < domain.BoardHeight; row++ {
+	heights, maxHeight := columnHeights(&board)
+	visibleRows := maxHeight + 2
+	if visibleRows < minVisibleRows {
+		visibleRows = minVisibleRows
+	}
+	if visibleRows > domain.BoardHeight {
+		visibleRows = domain.BoardHeight
+	}
+
+	sb.WriteString("Tetris board, columns x=0..9 left to right, '.'=empty '#'=filled, bottom row last:\n")
+	for row := domain.BoardHeight - visibleRows; row < domain.BoardHeight; row++ {
 		for col := 0; col < domain.BoardWidth; col++ {
 			if board.Cells[row][col] == 0 {
 				sb.WriteByte('.')
@@ -125,42 +191,33 @@ func (l *LLMAI) buildPrompt(board domain.Board, pieceType domain.PieceType) stri
 		}
 		sb.WriteByte('\n')
 	}
+	sb.WriteString("Column heights x=0..9: " + strings.Join(heights, " ") + "\n\n")
 
-	sb.WriteString(fmt.Sprintf("Piece: %s. Rotations 0-3, X=left column (0-9).\n", pieceType.String()))
-	sb.WriteString("Reply ONLY: {\"rotation\":N,\"x\":N}")
+	sb.WriteString(fmt.Sprintf("Piece %s can be dropped in these ways. Each option shows the board after the drop: rows cleared, covered empty cells (holes), and column heights x=0..9.\n", pieceType.String()))
+	for i := range options {
+		after, _ := columnHeights(&options[i].board)
+		sb.WriteString(fmt.Sprintf("option %d: cleared=%d holes=%d heights=%s\n", i, options[i].cleared, options[i].board.Holes(), strings.Join(after, " ")))
+	}
+	sb.WriteString("\nPick the option that clears rows, avoids holes, and keeps the surface flat and low.\n")
+	sb.WriteString("Reply ONLY: {\"option\":N}")
 
 	return sb.String()
 }
 
-func (l *LLMAI) parseResponse(text string, board domain.Board, pieceType domain.PieceType) (ports.Placement, error) {
+func (l *LLMAI) parseResponse(text string, options []outcome) (ports.Placement, error) {
 	start := strings.Index(text, "{")
 	end := strings.LastIndex(text, "}")
 	if start == -1 || end == -1 || end <= start {
 		return ports.Placement{}, fmt.Errorf("llm: no JSON found in response: %q", text)
 	}
 
-	var placement llmPlacement
-	if err := json.Unmarshal([]byte(text[start:end+1]), &placement); err != nil {
-		return ports.Placement{}, fmt.Errorf("llm: parse placement: %w", err)
+	var choice llmChoice
+	if err := json.Unmarshal([]byte(text[start:end+1]), &choice); err != nil {
+		return ports.Placement{}, fmt.Errorf("llm: parse choice: %w", err)
+	}
+	if choice.Option < 0 || choice.Option >= len(options) {
+		return ports.Placement{}, fmt.Errorf("llm: option %d out of range (0..%d)", choice.Option, len(options)-1)
 	}
 
-	placement.Rotation = ((placement.Rotation % 4) + 4) % 4
-
-	// Try the exact placement first
-	piece := domain.Piece{Type: pieceType, Rotation: placement.Rotation, X: placement.X, Y: 0}
-	if board.IsValid(piece) {
-		return ports.Placement{Rotation: placement.Rotation, X: placement.X}, nil
-	}
-
-	// If invalid, try nearby X positions (LLM sometimes off by 1-2)
-	for dx := 1; dx <= 3; dx++ {
-		for _, d := range []int{-dx, dx} {
-			piece.X = placement.X + d
-			if board.IsValid(piece) {
-				return ports.Placement{Rotation: placement.Rotation, X: piece.X}, nil
-			}
-		}
-	}
-
-	return ports.Placement{}, fmt.Errorf("llm: no valid placement near rot=%d x=%d", placement.Rotation, placement.X)
+	return options[choice.Option].placement, nil
 }

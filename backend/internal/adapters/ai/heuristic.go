@@ -50,8 +50,15 @@ func NewHeuristicAI(weights AIWeights, difficulty int) *HeuristicAI {
 	return &HeuristicAI{Weights: weights, Difficulty: difficulty}
 }
 
-func (h *HeuristicAI) ChooseMove(_ context.Context, board domain.Board, pieceType domain.PieceType) (ports.Placement, error) {
-	candidates := make([]scoredPlacement, 0, 56) // 4 rotations * ~14 columns
+// outcome is the board left behind by hard-dropping a piece at a placement.
+type outcome struct {
+	placement ports.Placement
+	board     domain.Board
+	cleared   int
+}
+
+func outcomes(board domain.Board, pieceType domain.PieceType) []outcome {
+	result := make([]outcome, 0, 56) // 4 rotations * ~14 columns
 
 	for rot := 0; rot < 4; rot++ {
 		for x := -2; x < domain.BoardWidth+2; x++ {
@@ -73,11 +80,24 @@ func (h *HeuristicAI) ChooseMove(_ context.Context, board domain.Board, pieceTyp
 			sim.Lock(piece)
 			cleared := sim.ClearLines()
 
-			score := h.evaluate(&sim, cleared)
-			candidates = append(candidates, scoredPlacement{
+			result = append(result, outcome{
 				placement: ports.Placement{Rotation: rot, X: x},
-				score:     score,
+				board:     sim,
+				cleared:   cleared,
 			})
+		}
+	}
+
+	return result
+}
+
+func (h *HeuristicAI) ChooseMove(_ context.Context, board domain.Board, pieceType domain.PieceType) (ports.Placement, error) {
+	all := outcomes(board, pieceType)
+	candidates := make([]scoredPlacement, len(all))
+	for i := range all {
+		candidates[i] = scoredPlacement{
+			placement: all[i].placement,
+			score:     h.evaluate(&all[i].board, all[i].cleared),
 		}
 	}
 

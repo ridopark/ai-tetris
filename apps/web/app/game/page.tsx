@@ -15,6 +15,8 @@ import { GameOverModal } from "@/components/game-over-modal";
 import { DamagePopupDisplay } from "@/components/damage-popup";
 import { TouchControls } from "@/components/touch-controls";
 import { initAudio, startMusic } from "@/lib/audio";
+import { playerLabel, playerModel } from "@/lib/players";
+import type { PlayerSnapshot } from "@/lib/types";
 
 function GameContent() {
   const searchParams = useSearchParams();
@@ -67,11 +69,18 @@ function GameContent() {
     router.push(`/game?id=${newGameId}`);
   };
 
+  const [human, ...opponents] = state.players;
+  const opponentLines = opponents.reduce((sum, p) => sum + p.linesCleared, 0);
+
   const cellSize = isMobile ? (isLandscape ? 12 : 16) : 28;
-  const aiCellSize = isMobile ? (isLandscape ? 10 : 12) : 28;
+  const opponentCellSize = isMobile ? (isLandscape ? 6 : 7) : 16;
+
+  const opponentBoards = opponents.map((player) => (
+    <OpponentBoard key={player.id} player={player} cellSize={opponentCellSize} />
+  ));
 
   if (isMobile && isLandscape) {
-    // Landscape mobile: side by side, compact, with touch controls on the right
+    // Landscape mobile: side by side, compact, with touch controls in the middle
     return (
       <>
         {state.state === "over" && (
@@ -81,12 +90,12 @@ function GameContent() {
           {/* Human board */}
           <div className="flex items-start gap-1">
             <div className="flex flex-col gap-1 mt-3">
-              <HoldPiece pieceType={state.human.hold} />
-              <ScorePanel player={state.human} />
+              <HoldPiece pieceType={human.hold} />
+              <ScorePanel player={human} />
             </div>
-            <TetrisBoard player={state.human} label="You" cellSize={cellSize} />
+            <TetrisBoard player={human} label="You" cellSize={cellSize} />
             <div className="mt-3">
-              <NextQueue queue={state.human.nextQueue.slice(0, 3)} />
+              <NextQueue queue={human.nextQueue.slice(0, 3)} />
             </div>
           </div>
 
@@ -95,52 +104,37 @@ function GameContent() {
             <TouchControls gameId={gameId} />
           </div>
 
-          {/* AI board (compact) */}
-          <div className="flex items-start gap-1">
-            <TetrisBoard player={state.ai} label="AI" cellSize={aiCellSize} />
-            <div className="flex flex-col gap-1 mt-3 text-xs">
-              <ScorePanel player={state.ai} />
-            </div>
-          </div>
+          {/* Opponent boards (compact) */}
+          <div className="flex items-start gap-2">{opponentBoards}</div>
         </div>
       </>
     );
   }
 
   if (isMobile) {
-    // Portrait mobile: AI on top, human below, controls at bottom
+    // Portrait mobile: opponents on top, human below, controls at bottom
     return (
       <>
         {state.state === "over" && (
           <GameOverModal state={state} onPlayAgain={handlePlayAgain} />
         )}
         <DamagePopupDisplay
-          humanLines={state.human.linesCleared}
-          aiLines={state.ai.linesCleared}
+          humanLines={human.linesCleared}
+          aiLines={opponentLines}
         />
         <div className="flex flex-1 flex-col items-center gap-2 py-1 px-2 overflow-auto">
-          {/* AI board on top (compact) */}
-          <div className="flex items-start gap-2">
-            <TetrisBoard player={state.ai} label="AI" cellSize={aiCellSize} />
-            <div className="flex flex-col gap-1 mt-4 text-xs">
-              <ScorePanel player={state.ai} />
-              {state.aiMode === "haiku" ? (
-                <div className="text-[8px] text-indigo-400 text-center">Claude Haiku</div>
-              ) : (
-                <div className="text-[8px] text-gray-600 text-center">Heuristic</div>
-              )}
-            </div>
-          </div>
+          {/* Opponent boards on top (compact) */}
+          <div className="flex w-full items-start justify-around">{opponentBoards}</div>
 
           {/* Human board */}
           <div className="flex items-start gap-2">
             <div className="flex flex-col gap-1 mt-4">
-              <HoldPiece pieceType={state.human.hold} />
-              <ScorePanel player={state.human} />
+              <HoldPiece pieceType={human.hold} />
+              <ScorePanel player={human} />
             </div>
-            <TetrisBoard player={state.human} label="You" cellSize={cellSize} />
+            <TetrisBoard player={human} label="You" cellSize={cellSize} />
             <div className="mt-4">
-              <NextQueue queue={state.human.nextQueue.slice(0, 3)} />
+              <NextQueue queue={human.nextQueue.slice(0, 3)} />
             </div>
           </div>
 
@@ -158,23 +152,23 @@ function GameContent() {
         <GameOverModal state={state} onPlayAgain={handlePlayAgain} />
       )}
       <DamagePopupDisplay
-        humanLines={state.human.linesCleared}
-        aiLines={state.ai.linesCleared}
+        humanLines={human.linesCleared}
+        aiLines={opponentLines}
       />
       <div className="flex flex-1 items-center justify-center gap-8">
         {/* Human side */}
         <div className="flex items-start gap-3">
           <div className="flex flex-col gap-3 mt-6">
-            <HoldPiece pieceType={state.human.hold} />
-            <ScorePanel player={state.human} />
+            <HoldPiece pieceType={human.hold} />
+            <ScorePanel player={human} />
           </div>
-          <TetrisBoard player={state.human} label="You" cellSize={cellSize} />
+          <TetrisBoard player={human} label="You" cellSize={cellSize} />
           <div className="mt-6">
-            <NextQueue queue={state.human.nextQueue} />
+            <NextQueue queue={human.nextQueue} />
           </div>
         </div>
 
-        {/* VS divider with AI info */}
+        {/* VS divider */}
         <div className="flex flex-col items-center gap-3">
           <div
             className="text-2xl font-black tracking-wider text-gray-700"
@@ -182,36 +176,33 @@ function GameContent() {
           >
             VS
           </div>
-          <div className="flex flex-col items-center gap-1.5 text-center">
-            {state.aiMode === "haiku" ? (
-              <div className="rounded-full bg-indigo-600/20 border border-indigo-500/30 px-3 py-1 text-[10px] text-indigo-300 font-semibold">
-                Powered by Claude Haiku
-              </div>
-            ) : (
-              <div className="rounded-full bg-gray-800/50 border border-gray-700/30 px-3 py-1 text-[10px] text-gray-500 font-semibold">
-                Heuristic Mode
-              </div>
-            )}
-            <div className="text-[10px] text-gray-600">
-              Difficulty {state.difficulty}/10
-            </div>
+          <div className="text-[10px] text-gray-600">
+            Difficulty {state.difficulty}/10
           </div>
           <div className="w-px h-[440px] bg-gradient-to-b from-transparent via-gray-800 to-transparent" />
         </div>
 
-        {/* AI side */}
-        <div className="flex items-start gap-3">
-          <div className="mt-6">
-            <NextQueue queue={state.ai.nextQueue} />
-          </div>
-          <TetrisBoard player={state.ai} label="AI" cellSize={cellSize} />
-          <div className="flex flex-col gap-3 mt-6">
-            <HoldPiece pieceType={state.ai.hold} />
-            <ScorePanel player={state.ai} />
-          </div>
-        </div>
+        {/* Opponents */}
+        <div className="flex items-start gap-6">{opponentBoards}</div>
       </div>
     </>
+  );
+}
+
+function OpponentBoard({ player, cellSize }: { player: PlayerSnapshot; cellSize: number }) {
+  const model = playerModel(player.id);
+  return (
+    <div className="flex flex-col items-center gap-1">
+      <TetrisBoard player={player} label={playerLabel(player.id)} cellSize={cellSize} />
+      {model && (
+        <div className="text-[8px] font-mono text-gray-600 text-center">{model}</div>
+      )}
+      <div className="text-[10px] font-mono text-gray-500 text-center">
+        {player.score.toLocaleString()} pts
+        <br />
+        {player.linesCleared} lines
+      </div>
+    </div>
   );
 }
 

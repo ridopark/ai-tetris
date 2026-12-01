@@ -1,5 +1,6 @@
 "use client";
 
+import { playerLabel } from "@/lib/players";
 import type { GameTickPayload } from "@/lib/types";
 
 interface GameOverModalProps {
@@ -9,9 +10,13 @@ interface GameOverModalProps {
 
 export function GameOverModal({ state, onPlayAgain }: GameOverModalProps) {
   const isHumanWin = state.winner === "human";
-  const isAIWin = state.winner === "ai";
+  const isAIWin = !!state.winner && !isHumanWin;
 
-  const winnerText = isHumanWin ? "YOU WIN" : isAIWin ? "AI WINS" : "DRAW";
+  const winnerText = isHumanWin
+    ? "YOU WIN"
+    : isAIWin
+      ? `${playerLabel(state.winner!).toUpperCase()} WINS`
+      : "DRAW";
   const glowColor = isHumanWin
     ? "rgba(81,247,75,0.4)"
     : isAIWin
@@ -21,7 +26,7 @@ export function GameOverModal({ state, onPlayAgain }: GameOverModalProps) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm">
       <div
-        className="rounded-xl bg-gray-950 border border-gray-800 p-10 text-center max-w-lg"
+        className="rounded-xl bg-gray-950 border border-gray-800 p-10 text-center max-w-2xl"
         style={{ boxShadow: `0 0 60px ${glowColor}` }}
       >
         <h2
@@ -33,21 +38,19 @@ export function GameOverModal({ state, onPlayAgain }: GameOverModalProps) {
         >
           {winnerText}
         </h2>
-        <div className="grid grid-cols-2 gap-8 mb-10">
-          <StatColumn
-            label="You"
-            score={state.human.score}
-            lines={state.human.linesCleared}
-            level={state.human.level}
-            pieces={state.human.piecesPlaced}
-          />
-          <StatColumn
-            label="AI"
-            score={state.ai.score}
-            lines={state.ai.linesCleared}
-            level={state.ai.level}
-            pieces={state.ai.piecesPlaced}
-          />
+        <div
+          className={`grid gap-8 mb-10 grid-cols-2 ${state.players.length > 2 ? "sm:grid-cols-4" : ""}`}
+        >
+          {state.players.map((player) => (
+            <StatColumn
+              key={player.id}
+              label={playerLabel(player.id)}
+              score={player.score}
+              lines={player.linesCleared}
+              level={player.level}
+              pieces={player.piecesPlaced}
+            />
+          ))}
         </div>
         <button
           onClick={onPlayAgain}

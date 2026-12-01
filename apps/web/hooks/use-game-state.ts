@@ -24,21 +24,25 @@ export function useGameState(gameId: string | null) {
       // Detect events for sound
       if (prev) {
         // Line clears by human
-        const humanLinesDiff = data.human.linesCleared - prev.human.linesCleared;
+        const human = data.players[0];
+        const prevHuman = prev.players[0];
+        const humanLinesDiff = human.linesCleared - prevHuman.linesCleared;
         if (humanLinesDiff >= 4) {
           playSound("tetris");
         } else if (humanLinesDiff > 0) {
           playSound("lineClear");
         }
 
-        // Garbage received by human (AI cleared lines)
-        const aiLinesDiff = data.ai.linesCleared - prev.ai.linesCleared;
-        if (aiLinesDiff >= 2) {
+        // Garbage sent by an opponent (it cleared 2+ lines)
+        const opponentAttacked = data.players.some(
+          (p, i) => i > 0 && p.linesCleared - prev.players[i].linesCleared >= 2
+        );
+        if (opponentAttacked) {
           playSound("garbage");
         }
 
         // Level up
-        if (data.human.level > prev.human.level) {
+        if (human.level > prevHuman.level) {
           playSound("levelUp");
         }
       }
